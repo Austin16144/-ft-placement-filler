@@ -462,14 +462,17 @@ function parseFTSheet(sheets) {
   // existNonCheil/existCheil — i.e. count of actual placement names found.
   // outRowIdx = DATA_IDX + number of real existing placements (compact, no gaps)
 
-  let outRowIdx = DATA_IDX;
-  let realDataRowCount = 0;
+  // Find the LAST 0-based row index in the AOA that has a real placement name.
+  // We rely on the parsed value (what Excel/VBA sees) rather than raw XML —
+  // new FT sheets ship with ghost formula/style cells below real data that
+  // otherwise confuse XML-only detection.
+  let lastDataRowIdx = DATA_IDX - 1; // means: no data yet
   for (let r = DATA_IDX; r < importSheet.length; r++) {
     const row = importSheet[r] || [];
     const pn = cols.pn !== undefined ? String(row[cols.pn] || "").trim() : "";
-    if (pn) realDataRowCount++;
+    if (pn) lastDataRowIdx = r;
   }
-  outRowIdx = DATA_IDX + realDataRowCount; // tightly packed, no gaps
+  const outRowIdx = lastDataRowIdx + 1; // 0-based index where the next row goes
 
   const existNonCheil = new Set();
   const existCheil = new Set();
@@ -766,36 +769,24 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
   // rows like <row r="15"><c r="A15" s="3"/></row> ARE removed.
   // We keep rows above DATA_IDX (headers, template, metadata) untouched.
   // ═══════════════════════════════════════════════════════════════════════════
-  const firstDataRow1Based = ftData.DATA_IDX + 1; // Excel 1-based row where data starts
+  // Authoritative start row comes from parseFTSheet (which inspected the AOA values).
+  // outRowIdx is 0-based → convert to Excel 1-based.
+  const startRow1Based = ftData.outRowIdx + 1;
 
+  // Aggressively remove EVERY row at or after startRow1Based — these are either
+  // blanks or ghost formula/style rows from a fresh FT template. Anything truly
+  // important (real placement data) lives strictly above startRow1Based because
+  // we derived startRow1Based from the actual placement-name column.
   sheetXml = sheetXml.replace(
     /<row\s[^>]*r="(\d+)"[^>]*>[\s\S]*?<\/row>|<row\s[^>]*r="(\d+)"[^>]*\/>/g,
     (match, r1, r2) => {
       const rowNum = parseInt(r1 || r2, 10);
-      if (rowNum < firstDataRow1Based) return match; // keep header/template area
-      if (/<v>|<is>|<f>/.test(match)) return match; // keep rows with real values/formulas
-      return ""; // drop empty/ghost row
+      if (rowNum >= startRow1Based) return ""; // wipe everything in/after data zone
+      return match; // keep header/template/metadata
     },
   );
 
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ── FIX #1b: After stripping, compute nextRowNum as MAX of any remaining
-  // <row r="N"> in the data area + 1. This guarantees no collisions.
-  // ═══════════════════════════════════════════════════════════════════════════
-  let maxExistingRow = ftData.DATA_IDX; // 0-based fallback (Excel row = DATA_IDX+1 = first data row, minus 1)
-  const allRowMatches = [...sheetXml.matchAll(/<row\s[^>]*r="(\d+)"/g)];
-  for (const m of allRowMatches) {
-    const n = parseInt(m[1], 10);
-    if (n >= firstDataRow1Based)
-      maxExistingRow = Math.max(maxExistingRow, n - 1);
-  }
-  let nextRowNum = maxExistingRow + 2; // +1 to 1-based, +1 to next row
-
-  // Actually: if no data rows survived, start exactly at firstDataRow1Based
-  const hasSurvivingDataRows = allRowMatches.some(
-    (m) => parseInt(m[1], 10) >= firstDataRow1Based,
-  );
-  if (!hasSurvivingDataRows) nextRowNum = firstDataRow1Based;
+  let nextRowNum = startRow1Based;
 
   // ═══════════════════════════════════════════════════════════════════════════
   // ── FIX #3: Read the template row's style indexes per column so we can
