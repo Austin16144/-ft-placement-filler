@@ -1,471 +1,533 @@
+/* ─── IMPORTS ─────────────────────────────────────────────────────────────── */
 @import url("https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3.19.0/dist/tabler-icons.min.css");
-@import url("https://fonts.googleapis.com/css2?family=Inter+Tight:wght@500;600;700&family=Inter:wght@400;500;600&display=swap");
+@import url("https://fonts.googleapis.com/css2?family=Inter+Tight:wght@400;500;600;700;800&family=Inter:wght@400;500;600&display=swap");
 
-/* ---------- Design tokens ------------------------------------------------- */
+/* ─── TOKENS ──────────────────────────────────────────────────────────────── */
 :root {
-  --bg-0: #07090c;
-  --bg-1: #0c1014;
-  --bg-2: #11161c;
-  --bg-3: #161c24;
+  --bg: #0a0c0f;
+  --surface: #111318;
+  --surface-raised: #181b21;
+  --border: rgba(255, 255, 255, 0.06);
+  --border-hover: rgba(255, 255, 255, 0.1);
 
-  --color-background-primary: rgba(255, 255, 255, 0.03);
-  --color-background-secondary: rgba(255, 255, 255, 0.045);
-  --color-background-tertiary: rgba(255, 255, 255, 0.06);
+  --accent: #c5f82a;
+  --accent-dim: #9ad61a;
+  --accent-glow: rgba(197, 248, 42, 0.12);
 
-  --color-background-info: rgba(120, 180, 255, 0.1);
-  --color-background-success: rgba(166, 230, 76, 0.12);
-  --color-background-warning: rgba(255, 184, 76, 0.12);
-  --color-background-error: rgba(255, 99, 99, 0.12);
+  --text: #f0f1f3;
+  --text-secondary: #6b7280;
+  --text-muted: #4b5563;
 
-  --color-border-secondary: rgba(255, 255, 255, 0.08);
-  --color-border-tertiary: rgba(255, 255, 255, 0.05);
-  --color-border-info: rgba(120, 180, 255, 0.35);
-  --color-border-success: rgba(166, 230, 76, 0.4);
-  --color-border-warning: rgba(255, 184, 76, 0.4);
-  --color-border-error: rgba(255, 99, 99, 0.4);
-
-  --color-text-primary: #eef1f4;
-  --color-text-secondary: #8b95a3;
-  --color-text-info: #9bc4ff;
-  --color-text-success: #c6f06b;
-  --color-text-warning: #ffc774;
-  --color-text-error: #ff8585;
-
-  --accent: #b6f04a;
-  --accent-soft: rgba(182, 240, 74, 0.18);
-  --accent-glow: rgba(182, 240, 74, 0.35);
+  --info: #60a5fa;
+  --success: #a3e635;
+  --warning: #f59e0b;
+  --error: #ef4444;
 
   --r-sm: 8px;
   --r-md: 12px;
-  --r-lg: 18px;
-  --r-xl: 26px;
+  --r-lg: 16px;
 
-  --shadow-soft:
-    0 1px 0 rgba(255, 255, 255, 0.04) inset,
-    0 30px 60px -30px rgba(0, 0, 0, 0.6);
-  --shadow-glass:
-    0 1px 0 rgba(255, 255, 255, 0.06) inset,
-    0 0 0 1px rgba(255, 255, 255, 0.04), 0 30px 80px -40px rgba(0, 0, 0, 0.8);
-
-  --ease: cubic-bezier(0.2, 0.7, 0.2, 1);
+  --ease: cubic-bezier(0.25, 0.46, 0.45, 0.94);
 }
 
-/* ---------- Page canvas --------------------------------------------------- */
+/* ─── BASE ─────────────────────────────────────────────────────────────────── */
 html,
 body,
 #root {
-  min-height: 100%;
-  background: var(--bg-0);
-  color: var(--color-text-primary);
-  font-family:
-    "Inter",
-    system-ui,
-    -apple-system,
-    "Segoe UI",
-    sans-serif;
-  -webkit-font-smoothing: antialiased;
-  text-rendering: optimizeLegibility;
-}
-
-body {
-  margin: 0;
-  background:
-    radial-gradient(
-      60% 45% at 50% 92%,
-      rgba(182, 240, 74, 0.18) 0%,
-      rgba(182, 240, 74, 0) 60%
-    ),
-    radial-gradient(
-      80% 50% at 50% -10%,
-      rgba(120, 180, 255, 0.06) 0%,
-      rgba(0, 0, 0, 0) 70%
-    ),
-    linear-gradient(180deg, #06080b 0%, #0a0d12 100%);
-  background-attachment: fixed;
   min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+  font-family: "Inter", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
 }
 
-body::before {
-  content: "";
-  position: fixed;
-  inset: 0;
-  pointer-events: none;
-  z-index: 0;
-  background-image: url("data:image/svg+xml;utf8,<svg xmlns='http://www.w3.org/2000/svg' width='160' height='160'><filter id='n'><feTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='2' stitchTiles='stitch'/><feColorMatrix values='0 0 0 0 1  0 0 0 0 1  0 0 0 0 1  0 0 0 0.05 0'/></filter><rect width='100%' height='100%' filter='url(%23n)'/></svg>");
-  opacity: 0.55;
-  mix-blend-mode: overlay;
-}
-
-/* ---------- Center the tool ---------------------------------------------- */
 #root {
   display: flex;
   justify-content: center;
-  padding: clamp(24px, 5vw, 64px) clamp(16px, 4vw, 48px) 96px;
-  position: relative;
-  z-index: 1;
+  padding: 48px 16px 80px;
 }
 
+/* ─── MAIN CARD ────────────────────────────────────────────────────────────── */
 #root > div {
   width: 100%;
-  max-width: 880px !important;
-  margin: 0 auto;
-  background: linear-gradient(
-    180deg,
-    rgba(255, 255, 255, 0.025),
-    rgba(255, 255, 255, 0.01)
-  );
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  border-radius: var(--r-xl);
-  padding: clamp(24px, 4vw, 44px) clamp(20px, 4vw, 40px) clamp(28px, 4vw, 44px) !important;
-  box-shadow: var(--shadow-glass);
-  backdrop-filter: blur(24px) saturate(140%);
-  -webkit-backdrop-filter: blur(24px) saturate(140%);
+  max-width: 720px !important;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: 32px !important;
+  box-shadow: 0 20px 60px -20px rgba(0, 0, 0, 0.8);
 }
 
-/* ---------- Headings ------------------------------------------------------ */
-h1,
-h2,
-h3 {
-  font-family: "Inter Tight", "Inter", sans-serif;
-  letter-spacing: -0.02em;
-  color: var(--color-text-primary);
+/* ─── HEADER ───────────────────────────────────────────────────────────────── */
+#root > div > div:first-child {
+  margin-bottom: 24px !important;
 }
 
 h2 {
+  font-family: "Inter Tight", sans-serif;
   font-size: 26px !important;
-  font-weight: 600 !important;
-  background: linear-gradient(180deg, #ffffff 0%, #aab4c0 120%);
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent !important;
+  font-weight: 800 !important;
+  letter-spacing: -0.03em;
+  color: var(--text) !important;
+  margin: 0 0 6px !important;
+  line-height: 1.1 !important;
 }
 
 #root > div > div:first-child p {
-  color: var(--color-text-secondary) !important;
-  font-size: 13.5px !important;
+  font-size: 13px !important;
+  color: var(--text-secondary) !important;
+  margin: 0 !important;
 }
 
-/* ---------- Tabs ---------------------------------------------------------- */
+/* ─── TABS ─────────────────────────────────────────────────────────────────── */
 #root > div > div:nth-child(2) {
-  background: rgba(255, 255, 255, 0.02);
-  border: 1px solid rgba(255, 255, 255, 0.05) !important;
-  border-radius: 999px !important;
-  padding: 4px !important;
-  gap: 2px !important;
   display: inline-flex !important;
+  gap: 2px !important;
+  padding: 3px !important;
+  margin-bottom: 24px !important;
+  background: rgba(0, 0, 0, 0.3);
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
   width: max-content;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.04);
 }
 
 #root > div > div:nth-child(2) button {
-  border-radius: 999px !important;
-  padding: 8px 16px !important;
-  border-bottom: none !important;
+  border: none !important;
+  border-radius: var(--r-sm) !important;
+  padding: 7px 14px !important;
   margin-bottom: 0 !important;
-  transition:
-    background 0.25s var(--ease),
-    color 0.25s var(--ease),
-    transform 0.2s var(--ease);
-  color: var(--color-text-secondary);
+  font-family: "Inter Tight", sans-serif;
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  background: transparent;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 #root > div > div:nth-child(2) button:hover {
-  color: var(--color-text-primary);
-  background: rgba(255, 255, 255, 0.04);
+  color: var(--text);
 }
 
 #root > div > div:nth-child(2) button[style*="font-weight: 600"],
 #root > div > div:nth-child(2) button[style*="font-weight:600"] {
-  background: linear-gradient(
-    180deg,
-    rgba(182, 240, 74, 0.18),
-    rgba(182, 240, 74, 0.08)
-  );
+  background: rgba(197, 248, 42, 0.1);
   color: var(--accent) !important;
-  box-shadow:
-    0 0 0 1px rgba(182, 240, 74, 0.25),
-    0 8px 24px -12px var(--accent-glow);
+  font-weight: 600 !important;
 }
 
-/* ---------- Buttons ------------------------------------------------------- */
-button {
-  font-family: inherit;
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--color-text-primary);
-  background: rgba(255, 255, 255, 0.05);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  padding: 9px 16px;
+#root > div > div:nth-child(2) button i {
+  font-size: 14px;
+}
+
+/* ─── DROP ZONES ─────────────────────────────────────────────────────────── */
+#root > div div[style*="display: flex"][style*="gap: 16px"] {
+  gap: 12px !important;
+  margin-bottom: 16px !important;
+}
+
+#root > div div[style*="border: 1.5px dashed"],
+#root > div div[style*="border:1.5px dashed"] {
+  border: 1px solid var(--border) !important;
+  border-radius: var(--r-md) !important;
+  background: var(--surface-raised) !important;
+  padding: 14px 16px !important;
+  min-height: 52px !important;
+  transition: all 0.2s ease !important;
+}
+
+#root > div div[style*="border: 1.5px dashed"]:hover,
+#root > div div[style*="border:1.5px dashed"]:hover {
+  border-color: var(--border-hover) !important;
+  background: rgba(255, 255, 255, 0.02) !important;
+}
+
+/* Step numbers */
+#root > div span[style*="width: 28px"],
+#root > div span[style*="width:28px"] {
+  width: 24px !important;
+  height: 24px !important;
+  border-radius: 6px !important;
+  font-size: 11px !important;
+  font-weight: 700 !important;
+  background: var(--surface-raised) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text-secondary) !important;
+}
+
+#root
+  > div
+  span[style*="width: 28px"][style*="background: var(--color-background-success)"],
+#root
+  > div
+  span[style*="width:28px"][style*="background:var(--color-background-success)"] {
+  background: rgba(163, 230, 53, 0.1) !important;
+  color: var(--success) !important;
+  border-color: rgba(163, 230, 53, 0.2) !important;
+}
+
+/* Drop zone labels */
+#root > div div[style*="border: 1.5px dashed"] > div > div:first-child,
+#root > div div[style*="border:1.5px dashed"] > div > div:first-child {
+  font-size: 13px !important;
+  font-weight: 600 !important;
+  color: var(--text) !important;
+  margin-bottom: 2px !important;
+}
+
+#root > div div[style*="border: 1.5px dashed"] > div > div:nth-child(2),
+#root > div div[style*="border:1.5px dashed"] > div > div:nth-child(2) {
+  font-size: 11px !important;
+  color: var(--text-muted) !important;
+}
+
+/* ─── DETAILS / OVERRIDES ────────────────────────────────────────────────── */
+details {
+  margin-bottom: 16px !important;
+}
+
+details > summary {
+  font-size: 12px !important;
+  color: var(--text-secondary) !important;
+  padding: 10px 14px !important;
   border-radius: var(--r-md);
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
   cursor: pointer;
-  transition:
-    transform 0.15s var(--ease),
-    background 0.2s var(--ease),
-    border-color 0.2s var(--ease),
-    box-shadow 0.25s var(--ease);
-  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.05) inset;
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-}
-button:hover:not(:disabled) {
-  background: rgba(255, 255, 255, 0.085);
-  border-color: rgba(255, 255, 255, 0.14);
-  transform: translateY(-1px);
-}
-button:active:not(:disabled) {
-  transform: translateY(0);
-}
-button:disabled {
-  cursor: not-allowed;
+  list-style: none;
+  transition: all 0.15s ease;
 }
 
-button[style*="font-weight: 600"],
-button[style*="font-weight:600"] {
-  background: linear-gradient(180deg, #c8f86a 0%, #a6e64c 100%);
-  color: #0c1410 !important;
-  border: 1px solid rgba(182, 240, 74, 0.6);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.35) inset,
-    0 10px 30px -10px var(--accent-glow);
-}
-button[style*="font-weight: 600"]:hover:not(:disabled),
-button[style*="font-weight:600"]:hover:not(:disabled) {
-  background: linear-gradient(180deg, #d4ff7a 0%, #b6f04a 100%);
-  box-shadow:
-    0 1px 0 rgba(255, 255, 255, 0.45) inset,
-    0 14px 36px -10px var(--accent-glow);
+details > summary::-webkit-details-marker {
+  display: none;
 }
 
-/* ---------- Inputs & selects --------------------------------------------- */
+details > summary:hover {
+  color: var(--text) !important;
+  border-color: var(--border-hover);
+}
+
+details[open] > summary {
+  border-radius: var(--r-md) var(--r-md) 0 0;
+  border-bottom-color: transparent;
+}
+
+details > div {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
+  border-top: none;
+  border-radius: 0 0 var(--r-md) var(--r-md);
+  padding: 16px !important;
+}
+
+/* ─── INPUTS ───────────────────────────────────────────────────────────────── */
 input,
-select,
-textarea {
-  font-family: inherit;
-  color: var(--color-text-primary);
-  background: rgba(255, 255, 255, 0.04);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  border-radius: var(--r-sm);
-  padding: 8px 10px;
+select {
+  font-family: "Inter", sans-serif;
   font-size: 13px;
+  color: var(--text);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  padding: 10px 12px;
   outline: none;
-  transition:
-    border-color 0.15s var(--ease),
-    background 0.15s var(--ease),
-    box-shadow 0.2s var(--ease);
+  transition: all 0.2s ease;
+  width: 100%;
 }
+
 input::placeholder {
-  color: rgba(255, 255, 255, 0.28);
+  color: var(--text-muted);
 }
+
 input:focus,
-select:focus,
-textarea:focus {
-  border-color: rgba(182, 240, 74, 0.55);
-  background: rgba(182, 240, 74, 0.04);
-  box-shadow: 0 0 0 3px rgba(182, 240, 74, 0.12);
+select:focus {
+  border-color: var(--accent-dim);
+  box-shadow: 0 0 0 3px var(--accent-glow);
 }
 
 select {
   appearance: none;
-  -webkit-appearance: none;
   background-image:
-    linear-gradient(45deg, transparent 50%, var(--color-text-secondary) 50%),
-    linear-gradient(135deg, var(--color-text-secondary) 50%, transparent 50%);
+    linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+    linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
   background-position:
-    calc(100% - 14px) center,
-    calc(100% - 9px) center;
+    calc(100% - 12px) center,
+    calc(100% - 8px) center;
   background-size:
-    5px 5px,
-    5px 5px;
+    4px 4px,
+    4px 4px;
   background-repeat: no-repeat;
   padding-right: 28px !important;
-}
-select option {
-  background: #11161c;
-  color: var(--color-text-primary);
+  cursor: pointer;
 }
 
-/* ---------- DropZones ---------------------------------------------------- */
-#root > div div[style*="border: 1.5px dashed"],
-#root > div div[style*="border:1.5px dashed"] {
-  transition:
-    transform 0.2s var(--ease),
-    border-color 0.2s var(--ease),
-    background 0.25s var(--ease),
-    box-shadow 0.25s var(--ease) !important;
-  position: relative;
+/* ─── BUTTONS ──────────────────────────────────────────────────────────────── */
+button {
+  font-family: "Inter Tight", sans-serif;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  padding: 8px 16px;
+  border-radius: var(--r-sm);
+  border: 1px solid transparent;
+  cursor: pointer;
+  transition: all 0.2s ease;
+  background: var(--surface-raised);
+  color: var(--text-secondary);
+  border-color: var(--border);
 }
-#root > div div[style*="border: 1.5px dashed"]:hover,
-#root > div div[style*="border:1.5px dashed"]:hover {
+
+button:hover:not(:disabled) {
+  background: rgba(255, 255, 255, 0.03);
+  color: var(--text);
+  border-color: var(--border-hover);
+}
+
+/* Primary action */
+button[style*="font-weight: 600"],
+button[style*="font-weight:600"] {
+  background: var(--accent);
+  color: #0a0c0f !important;
+  border-color: var(--accent);
+  font-weight: 700 !important;
+}
+
+button[style*="font-weight: 600"]:hover:not(:disabled),
+button[style*="font-weight:600"]:hover:not(:disabled) {
+  background: var(--accent-dim);
   transform: translateY(-1px);
-  border-color: rgba(182, 240, 74, 0.45) !important;
-  background: rgba(182, 240, 74, 0.04) !important;
-  box-shadow: 0 12px 32px -16px var(--accent-glow);
+  box-shadow: 0 4px 12px var(--accent-glow);
 }
 
-#root > div span[style*="width: 28px"],
-#root > div span[style*="width:28px"] {
-  box-shadow:
-    0 0 0 1px rgba(255, 255, 255, 0.06),
-    0 6px 14px -6px rgba(0, 0, 0, 0.6);
+button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
 }
 
-/* ---------- Status / stat cards ------------------------------------------ */
+/* ─── STATUS BAR ───────────────────────────────────────────────────────────── */
 #root > div div[style*="border-radius: 8px"][style*="padding: 9px"] {
-  backdrop-filter: blur(10px);
-  box-shadow: 0 8px 20px -12px rgba(0, 0, 0, 0.6);
+  border-radius: var(--r-md) !important;
+  padding: 10px 14px !important;
+  font-size: 12px !important;
+  margin-bottom: 16px !important;
+  border: 1px solid transparent;
 }
 
-/* Stat cards (3 grid) — match via paren-free substring */
+div[style*="background: var(--color-background-success)"] {
+  background: rgba(163, 230, 53, 0.06) !important;
+  border-color: rgba(163, 230, 53, 0.12) !important;
+  color: var(--success) !important;
+}
+
+div[style*="background: var(--color-background-error)"] {
+  background: rgba(239, 68, 68, 0.06) !important;
+  border-color: rgba(239, 68, 68, 0.12) !important;
+  color: var(--error) !important;
+}
+
+div[style*="background: var(--color-background-warning)"] {
+  background: rgba(245, 158, 11, 0.06) !important;
+  border-color: rgba(245, 158, 11, 0.12) !important;
+  color: var(--warning) !important;
+}
+
+div[style*="background: var(--color-background-info)"] {
+  background: rgba(96, 165, 250, 0.06) !important;
+  border-color: rgba(96, 165, 250, 0.12) !important;
+  color: var(--info) !important;
+}
+
+/* ─── STAT CARDS ───────────────────────────────────────────────────────────── */
+#root > div div[style*="3,1fr"],
+#root > div div[style*="3, 1fr"] {
+  gap: 10px !important;
+  margin-bottom: 16px !important;
+}
+
 #root > div div[style*="3,1fr"] > div,
 #root > div div[style*="3, 1fr"] > div {
-  position: relative;
-  overflow: hidden;
-  backdrop-filter: blur(10px);
-  transition:
-    transform 0.2s var(--ease),
-    border-color 0.2s var(--ease);
-}
-#root > div div[style*="3,1fr"] > div:hover,
-#root > div div[style*="3, 1fr"] > div:hover {
-  transform: translateY(-2px);
-  border-color: rgba(255, 255, 255, 0.1) !important;
-}
-#root > div div[style*="3,1fr"] > div::after,
-#root > div div[style*="3, 1fr"] > div::after {
-  content: "";
-  position: absolute;
-  inset: 0;
-  background: radial-gradient(
-    120% 60% at 100% 0%,
-    rgba(182, 240, 74, 0.06),
-    transparent 60%
-  );
-  pointer-events: none;
-}
-
-/* ---------- Preview Table ------------------------------------------------ */
-table {
-  background: transparent;
-}
-thead th {
-  background: rgba(255, 255, 255, 0.025) !important;
-  text-transform: uppercase;
-  letter-spacing: 0.04em;
-  font-size: 10.5px !important;
-}
-tbody tr {
-  transition: background 0.15s var(--ease);
-}
-tbody tr:hover {
-  background: rgba(255, 255, 255, 0.03) !important;
-}
-
-#root > div div[style*="border-radius: 10px"][style*="overflow: hidden"] {
-  background: rgba(255, 255, 255, 0.02);
-  box-shadow: var(--shadow-soft);
-  backdrop-filter: blur(8px);
-}
-
-/* ---------- Details ------------------------------------------------------ */
-details {
+  background: var(--surface-raised);
+  border: 1px solid var(--border);
   border-radius: var(--r-md);
-}
-details > summary {
-  outline: none;
-  list-style: none;
-  border-radius: var(--r-sm);
-  padding: 6px 8px !important;
-  transition:
-    color 0.15s var(--ease),
-    background 0.15s var(--ease);
-}
-details > summary::-webkit-details-marker {
-  display: none;
-}
-details > summary:hover {
-  color: var(--color-text-primary) !important;
-  background: rgba(255, 255, 255, 0.03);
-}
-details[open] > summary {
-  color: var(--color-text-primary) !important;
-}
-details > div {
-  backdrop-filter: blur(10px);
+  padding: 16px !important;
 }
 
-/* ---------- Apply & build banner ----------------------------------------- */
+#root > div div[style*="3,1fr"] > div > div:first-child,
+#root > div div[style*="3, 1fr"] > div > div:first-child {
+  font-size: 11px !important;
+  font-weight: 500;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--text-muted) !important;
+  margin-bottom: 8px !important;
+}
+
+#root > div div[style*="3,1fr"] > div > div:last-child,
+#root > div div[style*="3, 1fr"] > div > div:last-child {
+  font-size: 24px !important;
+  font-weight: 700;
+  font-family: "Inter Tight", sans-serif;
+  letter-spacing: -0.02em;
+  color: var(--text) !important;
+}
+
+/* ─── APPLY BANNER ───────────────────────────────────────────────────────────── */
 #root
   > div
   div[style*="justify-content: space-between"][style*="border-radius: 10px"] {
-  position: relative;
-  background: linear-gradient(
-    180deg,
-    rgba(182, 240, 74, 0.06),
-    rgba(255, 255, 255, 0.02)
-  ) !important;
-  border: 1px solid rgba(182, 240, 74, 0.18) !important;
-  box-shadow: 0 16px 40px -24px var(--accent-glow);
-  backdrop-filter: blur(12px);
+  border-radius: var(--r-md) !important;
+  background: var(--surface-raised) !important;
+  border: 1px solid var(--border) !important;
+  padding: 14px 16px !important;
+  margin-bottom: 16px !important;
 }
 
-/* ---------- Code chips --------------------------------------------------- */
+#root
+  > div
+  div[style*="justify-content: space-between"][style*="border-radius: 10px"]
+  > div:first-child {
+  font-size: 13px !important;
+  font-weight: 600;
+  color: var(--text) !important;
+}
+
+#root
+  > div
+  div[style*="justify-content: space-between"][style*="border-radius: 10px"]
+  > div:first-child
+  > div:nth-child(2) {
+  font-size: 12px !important;
+  color: var(--text-secondary) !important;
+  font-weight: 400 !important;
+  margin-top: 2px !important;
+}
+
+#root
+  > div
+  div[style*="justify-content: space-between"][style*="border-radius: 10px"]
+  button {
+  padding: 8px 18px !important;
+  font-size: 12px !important;
+}
+
+/* ─── TABLE ─────────────────────────────────────────────────────────────────── */
+#root > div div[style*="border-radius: 10px"][style*="overflow: hidden"] {
+  border-radius: var(--r-md) !important;
+  border: 1px solid var(--border);
+  background: var(--surface-raised);
+}
+
+thead th {
+  background: rgba(255, 255, 255, 0.02) !important;
+  padding: 10px 14px !important;
+  font-size: 10px !important;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  color: var(--text-muted) !important;
+  border-bottom: 1px solid var(--border) !important;
+}
+
+tbody tr {
+  border-bottom: 1px solid var(--border) !important;
+}
+
+tbody tr:hover {
+  background: rgba(255, 255, 255, 0.015) !important;
+}
+
+tbody td {
+  padding: 10px 14px !important;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+
+tbody td span[style*="already in sheet"] {
+  font-size: 10px !important;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  padding: 2px 8px !important;
+  border-radius: 4px !important;
+  background: rgba(255, 255, 255, 0.03) !important;
+  border: 1px solid var(--border) !important;
+  color: var(--text-muted) !important;
+}
+
+tbody td span[style*="background: var(--color-background-info)"] {
+  background: rgba(96, 165, 250, 0.08) !important;
+  border: 1px solid rgba(96, 165, 250, 0.15) !important;
+  color: var(--info) !important;
+  font-size: 10px !important;
+  font-weight: 500;
+  padding: 2px 8px !important;
+  border-radius: 4px !important;
+}
+
+tbody select {
+  font-size: 11px !important;
+  padding: 5px 8px !important;
+  border-radius: 6px !important;
+}
+
+/* ─── CODE CHIPS ────────────────────────────────────────────────────────────── */
 code {
-  font-family: "JetBrains Mono", ui-monospace, "SF Mono", Menlo, monospace;
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-size: 11px;
+  font-weight: 500;
   color: var(--accent) !important;
-  background: rgba(182, 240, 74, 0.08) !important;
-  border: 1px solid rgba(182, 240, 74, 0.18);
+  background: rgba(197, 248, 42, 0.06) !important;
+  border: 1px solid rgba(197, 248, 42, 0.1) !important;
+  padding: 2px 6px !important;
+  border-radius: 4px !important;
 }
 
-/* ---------- Scrollbar ---------------------------------------------------- */
+/* ─── SCROLLBAR ─────────────────────────────────────────────────────────────── */
 *::-webkit-scrollbar {
-  height: 10px;
-  width: 10px;
+  width: 6px;
+  height: 6px;
 }
+
 *::-webkit-scrollbar-track {
   background: transparent;
 }
+
 *::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.06);
   border-radius: 999px;
-  border: 2px solid transparent;
-  background-clip: padding-box;
 }
+
 *::-webkit-scrollbar-thumb:hover {
-  background: rgba(255, 255, 255, 0.14);
-  background-clip: padding-box;
+  background: rgba(255, 255, 255, 0.1);
 }
 
-/* ---------- Selection ---------------------------------------------------- */
-::selection {
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-/* ---------- Entry animation ---------------------------------------------- */
-#root > div {
-  animation: rise 0.6s var(--ease) both;
-}
-@keyframes rise {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
+/* ─── RESPONSIVE ────────────────────────────────────────────────────────────── */
+@media (max-width: 640px) {
+  #root > div {
+    padding: 20px !important;
+    border-radius: 0;
+    border: none;
+    max-width: 100% !important;
   }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
-}
 
-/* ---------- Responsive --------------------------------------------------- */
-@media (max-width: 720px) {
-  #root > div > div[style*="display: flex"][style*="gap: 16px"] {
+  h2 {
+    font-size: 22px !important;
+  }
+
+  #root > div > div:nth-child(2) {
+    width: 100%;
+    overflow-x: auto;
+  }
+
+  #root > div div[style*="display: flex"][style*="gap: 16px"] {
     flex-direction: column !important;
   }
-  #root > div div[style*="grid-template-columns: 1fr 1fr 1fr"] {
-    grid-template-columns: 1fr !important;
-  }
+
   #root > div div[style*="3,1fr"],
   #root > div div[style*="3, 1fr"] {
-    grid-template-columns: 1fr 1fr !important;
+    grid-template-columns: 1fr !important;
   }
 }

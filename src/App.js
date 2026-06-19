@@ -2972,7 +2972,7 @@ export default function FTAutoFiller() {
     <div style={{ padding: "1.5rem 0", maxWidth: 820 }}>
       <div style={{ marginBottom: "1.25rem" }}>
         <h2 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 600 }}>
-          FT AutoFiller
+          FLASHTALKING IN.
         </h2>
         <p
           style={{
@@ -2981,7 +2981,7 @@ export default function FTAutoFiller() {
             color: "var(--color-text-secondary)",
           }}
         >
-          Flashtalking placement filler + tag cleaner.
+          Flashtalking Placement filler.
         </p>
       </div>
       <div
