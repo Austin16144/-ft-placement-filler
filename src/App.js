@@ -582,12 +582,28 @@ function parseFTSheet(sheets) {
   const outRowIdx = lastDataRowIdx + 1;
   const existNonCheil = new Set();
   const existCheil = new Set();
+  // Track existing rows that are already in the sheet but have no landing
+  // page (Clicktag_1) filled in. A matching prereq entry can later be used
+  // to fill in just that one missing cell — every other field on the
+  // existing row (site, dimensions, dates, type, etc.) is left completely
+  // untouched no matter what.
+  const incompleteByNonCheilKey = new Map();
+  const incompleteByCheilKey = new Map();
   for (let r = TMPL_IDX; r < importSheet.length; r++) {
     const row = importSheet[r] || [];
     const pn = cols.pn !== undefined ? String(row[cols.pn] || "").trim() : "";
     if (!pn) continue;
     if (isCheil(pn)) existCheil.add(cheilKey(pn));
     else existNonCheil.add(nonCheilKey(pn));
+
+    const get = (idx) =>
+      idx !== undefined ? String(row[idx] || "").trim() : "";
+    const missingLP = cols.ct !== undefined && !get(cols.ct);
+    if (missingLP) {
+      const rowInfo = { rowNum: r + 1, pn };
+      if (isCheil(pn)) incompleteByCheilKey.set(cheilKey(pn), rowInfo);
+      else incompleteByNonCheilKey.set(nonCheilKey(pn), rowInfo);
+    }
   }
   const tmplDim =
     cols.dim !== undefined ? String(tmplRow[cols.dim] || "1x1") : "1x1";
@@ -618,6 +634,8 @@ function parseFTSheet(sheets) {
     outRowIdx,
     existNonCheil,
     existCheil,
+    incompleteByNonCheilKey,
+    incompleteByCheilKey,
     importSheet,
     siteList,
     tmplDim,
@@ -640,6 +658,8 @@ function buildOutputRows(placements, ftData, mode, overrides) {
     siteList,
     existNonCheil,
     existCheil,
+    incompleteByNonCheilKey,
+    incompleteByCheilKey,
     tmplSD,
     tmplED,
     tmplDim,
@@ -654,7 +674,8 @@ function buildOutputRows(placements, ftData, mode, overrides) {
     const pn = p.pn?.trim();
     if (!pn) continue;
     let skipped = false,
-      skipReason = "";
+      skipReason = "",
+      patchRowNum = 0;
     if (isCheil(pn)) {
       const key = cheilKey(pn);
       if (existCheil.has(key) || writtenCheil.has(key)) {
@@ -662,6 +683,10 @@ function buildOutputRows(placements, ftData, mode, overrides) {
         skipReason = existCheil.has(key)
           ? "already in sheet"
           : "duplicate in prereq";
+        const incomplete = incompleteByCheilKey.get(key);
+        if (existCheil.has(key) && incomplete) {
+          patchRowNum = incomplete.rowNum;
+        }
       } else {
         writtenCheil.add(key);
       }
@@ -672,6 +697,10 @@ function buildOutputRows(placements, ftData, mode, overrides) {
         skipReason = existNonCheil.has(key)
           ? "already in sheet"
           : "duplicate in prereq";
+        const incomplete = incompleteByNonCheilKey.get(key);
+        if (existNonCheil.has(key) && incomplete) {
+          patchRowNum = incomplete.rowNum;
+        }
       } else {
         writtenNonCheil.add(key);
       }
@@ -707,6 +736,8 @@ function buildOutputRows(placements, ftData, mode, overrides) {
       noMatch: !best && !!effectivePub.trim(),
       _originalPub: pubRaw,
       selected: true,
+      patchRowNum,
+      isPatch: !!patchRowNum,
     });
   }
   return results;
@@ -850,6 +881,122 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
       return match;
     },
   );
+  // Patch existing rows that are already in the sheet but are missing one
+  // or more required fields (site, dim, dates, type, landing page). Only
+  // the missing cells are inserted — any field that already has a value on
+  // the existing row is left completely untouched, and the site is never
+  // changed on a row, per request.
+  // Fill in the landing page (Clicktag_1) on existing rows that are already
+  // in the sheet but don't have one yet. This is the ONLY field ever
+  // touched on an existing row — site, dimensions, dates, and placement
+  // type are never modified for a placement that's already in the sheet.
+  const colLetterToNum = (letters) => {
+    let n = 0;
+    for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+    return n;
+  };
+  const colNumToLetterGx = (n) => {
+    let s = "";
+    while (n > 0) {
+      n--;
+      s = String.fromCharCode(65 + (n % 26)) + s;
+      n = Math.floor(n / 26);
+    }
+    return s;
+  };
+  const patchRowMap = new Map();
+  for (const row of outputRows) {
+    if (!row.isPatch || !row.patchRowNum) continue;
+    if (row.selected === false) continue;
+    if (!row.lp) continue;
+    patchRowMap.set(row.patchRowNum, row);
+  }
+  let patchedCount = 0;
+  if (patchRowMap.size > 0 && cols.ct !== undefined) {
+    const ctColLetter = colLetter(cols.ct);
+    const ctColNum = colLetterToNum(ctColLetter);
+    const cellTagRe = /<c\s+r="([A-Z]+)\d+"[^>]*(?:\/>|>[\s\S]*?<\/c>)/g;
+    let maxPatchedRow = 0;
+    sheetXml = sheetXml.replace(
+      /(<row[^>]+r="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g,
+      (full, open, rowNumStr, cells, close) => {
+        const rowNum = parseInt(rowNumStr, 10);
+        const row = patchRowMap.get(rowNum);
+        if (!row) return full;
+        // Find the existing Clicktag_1 cell for this row, if any. Excel
+        // commonly leaves a present-but-empty placeholder tag for a blank
+        // cell (e.g. <c r="M12" t="inlineStr"></c> with no <is><t>...
+        // inside) — a tag merely existing does NOT mean it has real
+        // content, so we check the actual inner text, not just presence.
+        const existingCtRe = new RegExp(
+          `<c r="${ctColLetter}${rowNum}"[^>]*(?:/>|>([\\s\\S]*?)<\\/c>)`,
+        );
+        const existingMatch = cells.match(existingCtRe);
+        const existingInner = existingMatch ? existingMatch[1] || "" : null;
+        const hasRealLp =
+          existingInner && /<t[^>]*>[^<]*\S[^<]*<\/t>/.test(existingInner);
+        if (hasRealLp) return full;
+        const newCellXml = `<c r="${ctColLetter}${rowNum}" t="inlineStr"><is><t xml:space="preserve">${xmlEsc(row.lp)}</t></is></c>`;
+        patchedCount++;
+        maxPatchedRow = Math.max(maxPatchedRow, rowNum);
+        let newCells;
+        if (existingMatch) {
+          // A cell tag already exists for this column but is empty —
+          // replace just that tag in place rather than inserting a second
+          // one, which would create a duplicate <c r="..."> in the row.
+          newCells =
+            cells.slice(0, existingMatch.index) +
+            newCellXml +
+            cells.slice(existingMatch.index + existingMatch[0].length);
+        } else {
+          // No cell tag exists yet for this column — insert a brand-new
+          // one at the correct ascending-column position.
+          let insertAt = cells.length;
+          let m;
+          cellTagRe.lastIndex = 0;
+          while ((m = cellTagRe.exec(cells)) !== null) {
+            if (colLetterToNum(m[1]) > ctColNum) {
+              insertAt = m.index;
+              break;
+            }
+          }
+          newCells =
+            cells.slice(0, insertAt) + newCellXml + cells.slice(insertAt);
+        }
+        // Widen this row's spans attribute (if present) so it covers the
+        // clicktag column — a stale spans range that excludes a real cell
+        // is exactly the kind of inconsistency Excel treats as corrupt.
+        const newOpen = open.replace(
+          /spans="(\d+):(\d+)"/,
+          (spanFull, lo, hi) => {
+            const newLo = Math.min(parseInt(lo, 10), ctColNum);
+            const newHi = Math.max(parseInt(hi, 10), ctColNum);
+            return `spans="${newLo}:${newHi}"`;
+          },
+        );
+        return newOpen + newCells + close;
+      },
+    );
+    // Widen the worksheet's overall <dimension> so it covers the clicktag
+    // column for every patched row — the same inconsistency as above, but
+    // at the whole-sheet level. This is the most common reason Excel
+    // reports "unreadable content" even when the cell data itself is fine.
+    if (maxPatchedRow > 0) {
+      const dimM = sheetXml.match(
+        /<dimension ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/,
+      );
+      if (dimM) {
+        const [, startCol, startRow, endCol, endRow] = dimM;
+        const newStartColNum = Math.min(colLetterToNum(startCol), ctColNum);
+        const newEndColNum = Math.max(colLetterToNum(endCol), ctColNum);
+        const newEndRow = Math.max(parseInt(endRow, 10), maxPatchedRow);
+        sheetXml = sheetXml.replace(
+          /<dimension ref="[^"]*"/,
+          `<dimension ref="${colNumToLetterGx(newStartColNum)}${startRow}:${colNumToLetterGx(newEndColNum)}${newEndRow}"`,
+        );
+      }
+    }
+  }
   let nextRowNum = startRow1Based;
   const tmplRowNum = ftData.TMPL_IDX + 1;
   const tmplStyles = {};
@@ -1022,9 +1169,12 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     0x00,
   ]);
   const newZip = cat([...locals, cdData, eocd]);
-  return new Blob([newZip.buffer], {
-    type: "application/vnd.ms-excel.sheet.macroEnabled.12",
-  });
+  return {
+    blob: new Blob([newZip.buffer], {
+      type: "application/vnd.ms-excel.sheet.macroEnabled.12",
+    }),
+    patchedCount,
+  };
 }
 
 async function cleanXlsxInPlace(rawBuf) {
@@ -1740,6 +1890,7 @@ function PreviewTable({
   selectMode,
   onToggleSelect,
   siteList,
+  onApplyToPublisher,
 }) {
   return (
     <div
@@ -1844,13 +1995,26 @@ function PreviewTable({
                           fontSize: 11,
                           padding: "2px 7px",
                           borderRadius: 5,
-                          background: "var(--color-background-secondary)",
-                          border: "0.5px solid var(--color-border-secondary)",
-                          color: "var(--color-text-secondary)",
+                          background: r.isPatch
+                            ? "var(--color-background-warning)"
+                            : "var(--color-background-secondary)",
+                          border: r.isPatch
+                            ? "0.5px solid var(--color-border-warning)"
+                            : "0.5px solid var(--color-border-secondary)",
+                          color: r.isPatch
+                            ? "var(--color-text-warning)"
+                            : "var(--color-text-secondary)",
                           whiteSpace: "nowrap",
                         }}
+                        title={
+                          r.isPatch
+                            ? "This placement is already in the sheet but has no landing page yet"
+                            : undefined
+                        }
                       >
-                        {r.skipReason || "already in sheet"}
+                        {r.isPatch
+                          ? "in sheet - missing LP"
+                          : r.skipReason || "already in sheet"}
                       </span>
                     )}
                   </div>
@@ -1967,6 +2131,35 @@ function PreviewTable({
                           `${r.candidates.length} option${r.candidates.length !== 1 ? "s" : ""}`
                         )}
                       </div>
+                      {r.siteID > 0 && onApplyToPublisher && (
+                        <button
+                          onClick={() =>
+                            onApplyToPublisher(
+                              i,
+                              r.effectivePub || r.pub,
+                              r.siteID,
+                              r.siteName,
+                            )
+                          }
+                          title={`Apply ${r.siteName} to every other row with publisher "${r.effectivePub || r.pub}"`}
+                          style={{
+                            marginTop: 4,
+                            fontSize: 11,
+                            padding: "3px 8px",
+                            borderRadius: 6,
+                            border: "0.5px solid var(--color-border-info)",
+                            background: "var(--color-background-info)",
+                            color: "var(--color-text-info)",
+                            cursor: "pointer",
+                            display: "flex",
+                            alignItems: "center",
+                            gap: 4,
+                          }}
+                        >
+                          <i className="ti ti-copy" style={{ fontSize: 11 }} />
+                          Apply to all "{r.effectivePub || r.pub}"
+                        </button>
+                      )}
                     </div>
                   )}
                 </td>
@@ -2026,7 +2219,8 @@ function StatCards({ rows, selectMode }) {
   const written = rows.filter(
     (r) => !r.skipped && (!selectMode || r.selected),
   ).length;
-  const skipped = rows.filter((r) => r.skipped).length;
+  const skipped = rows.filter((r) => r.skipped && !r.isPatch).length;
+  const toPatch = rows.filter((r) => r.isPatch).length;
   const attention = rows.filter(
     (r) =>
       !r.skipped &&
@@ -2037,7 +2231,7 @@ function StatCards({ rows, selectMode }) {
     <div
       style={{
         display: "grid",
-        gridTemplateColumns: "repeat(3,1fr)",
+        gridTemplateColumns: toPatch > 0 ? "repeat(4,1fr)" : "repeat(3,1fr)",
         gap: 8,
         marginBottom: "1rem",
       }}
@@ -2049,6 +2243,9 @@ function StatCards({ rows, selectMode }) {
           color: "success",
         },
         { label: "Already in sheet", value: skipped, color: "secondary" },
+        ...(toPatch > 0
+          ? [{ label: "Missing LP to fill", value: toPatch, color: "warning" }]
+          : []),
         {
           label: "Need attention",
           value: attention,
@@ -2164,10 +2361,14 @@ function FillerTab({ mode }) {
       const attention = outputRows.filter(
         (r) => !r.skipped && (r.noMatch || r.candidates.length > 1),
       ).length;
+      const patchCount = outputRows.filter((r) => r.isPatch).length;
+      const plainSkipCount = outputRows.filter(
+        (r) => r.skipped && !r.isPatch,
+      ).length;
       setPreview({ rows: outputRows, ftData, fmt });
       setStatus({
         type: attention > 0 ? "warning" : "success",
-        msg: `Format: ${fmt} - ${outputRows.filter((r) => !r.skipped).length} new · ${outputRows.filter((r) => r.skipped).length} already in sheet${attention > 0 ? ` · ${attention} need attention` : ""}.`,
+        msg: `Format: ${fmt} - ${outputRows.filter((r) => !r.skipped).length} new · ${plainSkipCount} already in sheet${patchCount > 0 ? ` · ${patchCount} in sheet missing LP` : ""}${attention > 0 ? ` · ${attention} need attention` : ""}.`,
       });
     } catch (err) {
       setStatus({ type: "error", msg: err.message });
@@ -2179,7 +2380,7 @@ function FillerTab({ mode }) {
     if (!preview || !rawBufRef.current) return;
     setStatus({ type: "info", msg: "Building file..." });
     try {
-      const blob = await generateXlsx(
+      const { blob, patchedCount } = await generateXlsx(
         preview.rows,
         preview.ftData,
         rawBufRef.current,
@@ -2190,7 +2391,13 @@ function FillerTab({ mode }) {
         ftFile.name.replace(/\.(xlsx?|xlsm)$/i, "") + "_updated.xlsm";
       a.click();
       URL.revokeObjectURL(a.href);
-      setStatus({ type: "success", msg: "File downloaded successfully." });
+      setStatus({
+        type: "success",
+        msg:
+          patchedCount > 0
+            ? `File downloaded successfully. Also filled in the landing page for ${patchedCount} placement${patchedCount !== 1 ? "s" : ""} already in the sheet.`
+            : "File downloaded successfully.",
+      });
     } catch (err) {
       setStatus({ type: "error", msg: "Failed: " + err.message });
     }
@@ -2201,6 +2408,33 @@ function FillerTab({ mode }) {
     const rows = [...preview.rows];
     rows[i] = { ...rows[i], ...patch };
     setPreview({ ...preview, rows });
+  };
+
+  const handleApplyToPublisher = (sourceIndex, pubKeyRaw, siteID, siteName) => {
+    if (!preview || !pubKeyRaw) return;
+    const targetKey = pubKeyRaw.trim().toLowerCase();
+    if (!targetKey) return;
+    const rows = preview.rows.map((r, idx) => {
+      if (idx === sourceIndex) return r;
+      // Never touch rows that are already in the sheet (including LP-only
+      // patch rows) — site is never modified for an existing placement.
+      const isEditable = !r.skipped;
+      if (!isEditable) return r;
+      const rowPub = (r.effectivePub || r.pub || "").trim().toLowerCase();
+      if (rowPub !== targetKey) return r;
+      return { ...r, siteID, siteName, noMatch: false };
+    });
+    const appliedCount = rows.filter(
+      (r, idx) =>
+        idx !== sourceIndex &&
+        r.siteID === siteID &&
+        (r.effectivePub || r.pub || "").trim().toLowerCase() === targetKey,
+    ).length;
+    setPreview({ ...preview, rows });
+    setStatus({
+      type: "success",
+      msg: `Applied ${siteName} to ${appliedCount} other row${appliedCount !== 1 ? "s" : ""} with publisher "${pubKeyRaw}".`,
+    });
   };
 
   const handleToggleSelect = (i, checked) => {
@@ -2546,6 +2780,7 @@ function FillerTab({ mode }) {
             selectMode={selectMode}
             onToggleSelect={handleToggleSelect}
             siteList={siteList}
+            onApplyToPublisher={handleApplyToPublisher}
           />
         </div>
       )}
