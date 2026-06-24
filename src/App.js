@@ -1,15 +1,53 @@
 import "./FTAutoFiller.css";
-import { useState, useRef, useCallback } from "react";
+import {
+  useState,
+  useRef,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+} from "react";
+import { createPortal } from "react-dom";
 import * as XLSX from "xlsx";
 
-// ─── UTILS ────────────────────────────────────────────────────────────────────
+const MONTH_MAP = {
+  jan: "01",
+  january: "01",
+  feb: "02",
+  february: "02",
+  mar: "03",
+  march: "03",
+  apr: "04",
+  april: "04",
+  may: "05",
+  jun: "06",
+  june: "06",
+  jul: "07",
+  july: "07",
+  aug: "08",
+  august: "08",
+  sep: "09",
+  sept: "09",
+  september: "09",
+  oct: "10",
+  october: "10",
+  nov: "11",
+  november: "11",
+  dec: "12",
+  december: "12",
+};
+
+function pad2(n) {
+  return String(n).padStart(2, "0");
+}
+
 function formatDate(v) {
   if (!v) return "";
   if (v instanceof Date) {
     const d = new Date(v.getTime() - v.getTimezoneOffset() * 60000);
     return d.toISOString().slice(0, 10);
   }
-  const s = String(v).trim();
+  let s = String(v).trim();
+  if (!s) return "";
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
   if (/^\d{2}-\d{2}-\d{4}$/.test(s))
     return `${s.slice(6)}-${s.slice(3, 5)}-${s.slice(0, 2)}`;
@@ -17,7 +55,22 @@ function formatDate(v) {
     const d = new Date(Math.round((Number(s) - 25569) * 86400 * 1000));
     return d.toISOString().slice(0, 10);
   }
-  const d = new Date(s);
+  // Strip ordinal suffixes like "19th", "22nd", "1st", "3rd" which break
+  // native Date parsing (e.g. "19th Jun 2026", "22nd July 2026").
+  const cleaned = s.replace(/\b(\d{1,2})(st|nd|rd|th)\b/gi, "$1");
+  // "19 Jun 2026" / "19 June 2026" (day month year, textual month)
+  let m = cleaned.match(/^(\d{1,2})\s+([A-Za-z]+)\s+(\d{4})$/);
+  if (m) {
+    const mon = MONTH_MAP[m[2].toLowerCase()];
+    if (mon) return `${m[3]}-${mon}-${pad2(m[1])}`;
+  }
+  // "Jun 19, 2026" / "June 19 2026" (month day year, textual month)
+  m = cleaned.match(/^([A-Za-z]+)\s+(\d{1,2}),?\s+(\d{4})$/);
+  if (m) {
+    const mon = MONTH_MAP[m[1].toLowerCase()];
+    if (mon) return `${m[3]}-${mon}-${pad2(m[2])}`;
+  }
+  const d = new Date(cleaned);
   if (!isNaN(d)) {
     const fixed = new Date(d.getTime() - d.getTimezoneOffset() * 60000);
     return fixed.toISOString().slice(0, 10);
@@ -31,62 +84,122 @@ function extractDimension(pn) {
     const seg = parts[5].trim();
     if (seg !== "1x1" && /^\d+x\d+$/i.test(seg)) return seg;
   }
-  for (const s of parts) {
-    const t = s.trim();
-    if (t !== "1x1" && /^\d+x\d+$/i.test(t)) return t;
-  }
   return "1x1";
 }
 
-function extractPublisherFromPlacement(pn) {
-  if (!pn.includes("|")) return "";
-  return pn.split("|")[1]?.trim() || "";
+function isCheil(pn) {
+  return /cheil/i.test(pn);
+}
+
+function cheilKey(pn) {
+  return pn.toLowerCase().trim();
 }
 
 function nonCheilKey(pn) {
-  return String(pn).toLowerCase().replace(/[ _]/g, "");
-}
-function cheilKey(pn) {
-  const parts = pn.split("|");
-  if (parts.length < 6) return pn.toLowerCase().trim();
-  return parts
-    .filter((_, i) => i !== 5)
-    .join("|")
-    .toLowerCase()
-    .trim();
-}
-function isCheil(pn) {
-  const parts = pn.split("|");
-  if (parts.length < 6) return false;
-  const seg = parts[5].trim();
-  if (!seg) return false;
-  if (/^(\d+)x(\d+)$/i.test(seg)) return true;
-  return /selfie|camera|bespoke/i.test(seg);
+  return pn.toLowerCase().trim().replace(/\s+/g, " ");
 }
 
-function xmlEsc(s) {
-  return String(s ?? "")
+function extractPublisherFromPlacement(pn) {
+  const parts = pn.split(/[_|]/);
+  return parts[0] || "";
+}
+
+// Tags-mode placements are formatted as 5 pipe-delimited segments, e.g.
+// "x|gdn|x|x|x" — the publisher lives in the second segment (index 1),
+// not the first. This is distinct from trackers/dentsu naming, where the
+// publisher leads the string (handled by extractPublisherFromPlacement above).
+function extractPublisherFromTagPlacement(pn) {
+  const parts = pn.split("|");
+  if (parts.length >= 2) {
+    const seg = parts[1].trim();
+    if (seg) return seg;
+  }
+  return extractPublisherFromPlacement(pn);
+}
+
+function xmlEsc(str) {
+  return str
     .replace(/&/g, "&amp;")
     .replace(/</g, "&lt;")
     .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replace(/"/g, "&quot;")
+    .replace(/'/g, "&apos;");
 }
 
-// ─── PUBLISHER RESOLUTION ─────────────────────────────────────────────────────
-function getCandidates(query, siteList) {
-  if (!query?.trim()) return [];
-  const q = query.trim().toLowerCase();
-  const asNum = parseInt(q, 10);
-  if (!isNaN(asNum) && String(asNum) === q) {
-    const byId = siteList.filter((s) => s.id === asNum);
-    if (byId.length) return byId;
+function colIndex(letter) {
+  let n = 0;
+  for (const ch of letter) {
+    n = n * 26 + (ch.charCodeAt(0) - 64);
   }
-  const results = [],
-    seen = new Set();
+  return n - 1;
+}
+
+// Publishers that should always resolve to Vodafone_VI-IM, site ID 23031,
+// regardless of which of these variant names appears in the prereq sheet.
+// Matching is done on an alphanumeric-only, lowercased version of the string,
+// so "infomoads", "infomo ads", "Infomo-Ads", "INFOMO_ADS" etc. all match.
+const VODAFONE_VI_IM_ALIASES = ["infomoads", "viads", "vodafoneviads", "ctv"];
+const VODAFONE_VI_IM_NAME = "Vodafone_VI-IM";
+const VODAFONE_VI_IM_ID = 23031;
+
+// Jio Hotstar / MyJio special-case -> always force Jio IN by ID.
+const JIO_IN_ID = 22859;
+
+// Samsung TV -> Samsung Ads special-case.
+const SAMSUNG_ADS_ID = 19855;
+
+function alnumKey(s) {
+  return String(s || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+function applyPublisherOverrideRules(rawPub, siteList) {
+  if (!rawPub) return null;
+  const q = alnumKey(rawPub);
+  if (!q) return null;
+
+  // Rule: Infomo Ads / VI Ads / Vodafone VI Ads / CTV -> Vodafone_VI-IM (23031)
+  if (
+    VODAFONE_VI_IM_ALIASES.some((alias) => q === alias || q.includes(alias))
+  ) {
+    const forced = siteList.find((s) => s.id === VODAFONE_VI_IM_ID);
+    return forced || { name: VODAFONE_VI_IM_NAME, id: VODAFONE_VI_IM_ID };
+  }
+
+  // Rule: MyJio -> Jio IN (never Jio Hotstar), matched strictly by site ID.
+  if (q.includes("myjio")) {
+    const forced = siteList.find((s) => s.id === JIO_IN_ID);
+    if (forced) return forced;
+    return { name: "Jio IN", id: JIO_IN_ID };
+  }
+
+  // Rule: Samsung TV -> Samsung Ads (19855)
+  if (q.includes("samsung")) {
+    const forced = siteList.find((s) => s.id === SAMSUNG_ADS_ID);
+    if (forced) return forced;
+  }
+
+  return null;
+}
+
+function getCandidates(q, siteList) {
+  if (!q || !siteList || !siteList.length) return [];
+  q = q.toLowerCase().trim();
+  const results = [];
+  const seen = new Set();
   for (const s of siteList) {
-    if (s.name.toLowerCase().includes(q) && !seen.has(s.id)) {
+    if (!seen.has(s.id) && s.name.toLowerCase().startsWith(q)) {
       seen.add(s.id);
       results.push(s);
+    }
+  }
+  if (!results.length) {
+    for (const s of siteList) {
+      if (!seen.has(s.id) && s.name.toLowerCase().includes(q)) {
+        seen.add(s.id);
+        results.push(s);
+      }
     }
   }
   if (!results.length) {
@@ -102,24 +215,37 @@ function getCandidates(query, siteList) {
     }
   }
   results.sort((a, b) => {
-    const an = a.name.toLowerCase(),
-      bn = b.name.toLowerCase();
+    const an = a.name.toLowerCase();
+    const bn = b.name.toLowerCase();
     const aEx = an === q || an.startsWith(q + " (") ? 0 : 1;
     const bEx = bn === q || bn.startsWith(q + " (") ? 0 : 1;
     if (aEx !== bEx) return aEx - bEx;
-    return (
-      (/\bin[\s(]/i.test(a.name) ? 0 : 1) - (/\bin[\s(]/i.test(b.name) ? 0 : 1)
-    );
+    return (/\bin\b/i.test(a.name) ? 0 : 1) - (/\bin\b/i.test(b.name) ? 0 : 1);
   });
   return results;
 }
 
-function pickBest(candidates) {
+function pickBest(candidates, rawPub, siteList) {
+  // Forced overrides take absolute priority, for ALL publishers/placements.
+  const forced = applyPublisherOverrideRules(rawPub, siteList || []);
+  if (forced) return forced;
   if (!candidates.length) return null;
-  return candidates.find((s) => /\bin[\s(]/i.test(s.name)) || candidates[0];
+  // Strictly prefer the "IN" variant whenever duplicate-style names exist
+  // (e.g. "Adsock" vs "Adsock IN" -> pick "Adsock IN").
+  return candidates.find((s) => /\bin\b/i.test(s.name)) || candidates[0];
 }
 
-// ─── READ FILE ────────────────────────────────────────────────────────────────
+const cat = (arrays) => {
+  const total = arrays.reduce((s, a) => s + a.length, 0);
+  const out = new Uint8Array(total);
+  let off = 0;
+  for (const a of arrays) {
+    out.set(a, off);
+    off += a.length;
+  }
+  return out;
+};
+
 async function readXlsx(file) {
   return new Promise((res, rej) => {
     const reader = new FileReader();
@@ -144,7 +270,6 @@ async function readXlsx(file) {
   });
 }
 
-// ─── PREREQ PARSERS ───────────────────────────────────────────────────────────
 function parsePrereq(sheets) {
   const ws = Object.values(sheets)[0];
   if (!ws || ws.length < 2) return { placements: [], fmt: "unknown" };
@@ -403,11 +528,9 @@ function parseDentsuPrereq(sheets) {
   return placements;
 }
 
-// ─── FT SHEET PARSER ──────────────────────────────────────────────────────────
 function parseFTSheet(sheets) {
   const importSheet = sheets["Import"];
   if (!importSheet) return null;
-
   const sitesSheet = sheets["Site Lookups"];
   const siteList = [];
   if (sitesSheet)
@@ -416,13 +539,11 @@ function parseFTSheet(sheets) {
       const id = Number(sitesSheet[r][1]);
       if (name) siteList.push({ name, id: isNaN(id) ? 0 : id });
     }
-
   const HDR_IDX = 9,
     TMPL_IDX = 10,
     DATA_IDX = 11;
   const hdrRow = importSheet[HDR_IDX] || [];
   const tmplRow = importSheet[TMPL_IDX] || [];
-
   const cols = {};
   hdrRow.forEach((h, i) => {
     const lh = String(h).toLowerCase().trim();
@@ -440,8 +561,6 @@ function parseFTSheet(sheets) {
     if (lh === "booked_units") cols.booked = i;
     if (lh === "clicktag_1") cols.ct = i;
   });
-
-  // col index → Excel letter
   const colLetter = (n) => {
     let s = "";
     n++;
@@ -452,28 +571,15 @@ function parseFTSheet(sheets) {
     }
     return s;
   };
-
   const sdLetter = cols.sd !== undefined ? colLetter(cols.sd) : "F";
   const edLetter = cols.ed !== undefined ? colLetter(cols.ed) : "G";
-
-  // In parseFTSheet, replace the outRowIdx calculation with this:
-  // Instead of scanning the parsed AOA (which XLSX.js may report blank rows
-  // as having length but no real placement data), we now rely ONLY on
-  // existNonCheil/existCheil — i.e. count of actual placement names found.
-  // outRowIdx = DATA_IDX + number of real existing placements (compact, no gaps)
-
-  // Find the LAST 0-based row index in the AOA that has a real placement name.
-  // We rely on the parsed value (what Excel/VBA sees) rather than raw XML —
-  // new FT sheets ship with ghost formula/style cells below real data that
-  // otherwise confuse XML-only detection.
-  let lastDataRowIdx = DATA_IDX - 1; // means: no data yet
+  let lastDataRowIdx = DATA_IDX - 1;
   for (let r = DATA_IDX; r < importSheet.length; r++) {
     const row = importSheet[r] || [];
     const pn = cols.pn !== undefined ? String(row[cols.pn] || "").trim() : "";
     if (pn) lastDataRowIdx = r;
   }
-  const outRowIdx = lastDataRowIdx + 1; // 0-based index where the next row goes
-
+  const outRowIdx = lastDataRowIdx + 1;
   const existNonCheil = new Set();
   const existCheil = new Set();
   for (let r = TMPL_IDX; r < importSheet.length; r++) {
@@ -483,14 +589,12 @@ function parseFTSheet(sheets) {
     if (isCheil(pn)) existCheil.add(cheilKey(pn));
     else existNonCheil.add(nonCheilKey(pn));
   }
-
   const tmplDim =
     cols.dim !== undefined ? String(tmplRow[cols.dim] || "1x1") : "1x1";
   const tmplType =
     cols.type !== undefined ? String(tmplRow[cols.type] || "Pixel") : "Pixel";
   const tmplSD = cols.sd !== undefined ? formatDate(tmplRow[cols.sd]) : "";
   const tmplED = cols.ed !== undefined ? formatDate(tmplRow[cols.ed]) : "";
-
   let sheetSD = "",
     sheetED = "";
   for (let r = 0; r < HDR_IDX; r++) {
@@ -501,7 +605,6 @@ function parseFTSheet(sheets) {
     if (k.includes("startdate") && !sheetSD) sheetSD = formatDate(row[1]);
     if (k.includes("enddate") && !sheetED) sheetED = formatDate(row[1]);
   }
-
   return {
     cols,
     hdrRow,
@@ -526,7 +629,12 @@ function parseFTSheet(sheets) {
   };
 }
 
-// ─── BUILD OUTPUT ROWS ────────────────────────────────────────────────────────
+function mergeBestIntoCandidates(candidates, best) {
+  if (!best) return candidates;
+  if (candidates.some((c) => c.id === best.id)) return candidates;
+  return [best, ...candidates];
+}
+
 function buildOutputRows(placements, ftData, mode, overrides) {
   const {
     siteList,
@@ -542,11 +650,9 @@ function buildOutputRows(placements, ftData, mode, overrides) {
   const writtenNonCheil = new Set();
   const writtenCheil = new Set();
   const results = [];
-
   for (const p of placements) {
     const pn = p.pn?.trim();
     if (!pn) continue;
-
     let skipped = false,
       skipReason = "";
     if (isCheil(pn)) {
@@ -570,17 +676,20 @@ function buildOutputRows(placements, ftData, mode, overrides) {
         writtenNonCheil.add(key);
       }
     }
-
-    const pubRaw = p.pub || overrides.pub || extractPublisherFromPlacement(pn);
+    const pubRaw =
+      p.pub ||
+      overrides.pub ||
+      (mode === "tags"
+        ? extractPublisherFromTagPlacement(pn)
+        : extractPublisherFromPlacement(pn));
     const effectivePub = overrides.pub?.trim() ? overrides.pub.trim() : pubRaw;
-    const candidates = getCandidates(effectivePub, siteList);
-    const best = pickBest(candidates);
-
-    const sd = overrides.sd || p.sd || tmplSD || sheetSD;
-    const ed = overrides.ed || p.ed || tmplED || sheetED;
+    const rawCandidates = getCandidates(effectivePub, siteList);
+    const best = pickBest(rawCandidates, effectivePub, siteList);
+    const candidates = mergeBestIntoCandidates(rawCandidates, best);
+    const sd = formatDate(overrides.sd || p.sd || tmplSD || sheetSD);
+    const ed = formatDate(overrides.ed || p.ed || tmplED || sheetED);
     const dim = p.dim || (mode === "tags" ? extractDimension(pn) : tmplDim);
     const type = p.placType || (mode === "tags" ? "HTML" : tmplType);
-
     results.push({
       pn,
       pub: pubRaw,
@@ -597,20 +706,14 @@ function buildOutputRows(placements, ftData, mode, overrides) {
       candidates,
       noMatch: !best && !!effectivePub.trim(),
       _originalPub: pubRaw,
+      selected: true,
     });
   }
   return results;
 }
 
-// ─── GENERATE XLSX via Pyodide (Python zipfile in browser) ───────────────────
-// This uses Python's zipfile module running in WebAssembly (Pyodide).
-// Python zipfile correctly handles all ZIP quirks (deflate, data descriptors,
-// extended local headers, zip64) and preserves every byte of every file
-// except the one sheet we patch — identical to how VBA works.
 async function generateXlsx(outputRows, ftData, rawBuf) {
-  const { cols, sdLetter, edLetter, colLetter, tmplRow } = ftData;
-
-  // ── ZIP helpers (unchanged) ──
+  const { cols, colLetter } = ftData;
   const CRC_T = (() => {
     const t = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -635,25 +738,6 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     (v >> 16) & 0xff,
     (v >> 24) & 0xff,
   ];
-  const cat = (arrays) => {
-    const total = arrays.reduce((s, a) => s + a.length, 0);
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const a of arrays) {
-      out.set(a, off);
-      off += a.length;
-    }
-    return out;
-  };
-
-  // Column letter → numeric index (for sorting cells)
-  const colIndex = (letter) => {
-    let n = 0;
-    for (const ch of letter) n = n * 26 + (ch.charCodeAt(0) - 64);
-    return n;
-  };
-
-  // ── Parse ZIP (unchanged) ──
   const b = new Uint8Array(rawBuf);
   const len = b.length;
   let eocdPos = -1;
@@ -668,7 +752,7 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
       break;
     }
   }
-  if (eocdPos < 0) throw new Error("Not a valid ZIP/XLSM file");
+  if (eocdPos < 0) throw new Error("Not a valid xlsx/zip file");
   const entryCount = r16(b, eocdPos + 10);
   const cdOffset = r32(b, eocdPos + 16);
   const entries = [];
@@ -692,7 +776,6 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     entries.push({ fname, compression, compData });
     cdPos += 46 + fnLen + extraLen + commentLen;
   }
-
   const decompress = async (entry) => {
     if (entry.compression === 0) return entry.compData;
     const ds = new DecompressionStream("deflate-raw");
@@ -708,11 +791,8 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     }
     return cat(chunks);
   };
-
   const fileMap = {};
   for (const entry of entries) fileMap[entry.fname] = await decompress(entry);
-
-  // ── Find Import sheet (unchanged) ──
   let importPath = null;
   if (fileMap["xl/workbook.xml"] && fileMap["xl/_rels/workbook.xml.rels"]) {
     const wbStr = new TextDecoder().decode(fileMap["xl/workbook.xml"]);
@@ -760,41 +840,20 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     if (found) importPath = found;
   }
   if (!importPath) throw new Error("Cannot find Import sheet in file");
-
   let sheetXml = new TextDecoder().decode(fileMap[importPath]);
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ── FIX #1: Strip ALL empty rows in/after the data area (rows >= DATA_IDX+1)
-  // A row is "empty" if it has no <v>, no <is>, and no <f>. Style-only ghost
-  // rows like <row r="15"><c r="A15" s="3"/></row> ARE removed.
-  // We keep rows above DATA_IDX (headers, template, metadata) untouched.
-  // ═══════════════════════════════════════════════════════════════════════════
-  // Authoritative start row comes from parseFTSheet (which inspected the AOA values).
-  // outRowIdx is 0-based → convert to Excel 1-based.
   const startRow1Based = ftData.outRowIdx + 1;
-
-  // Aggressively remove EVERY row at or after startRow1Based — these are either
-  // blanks or ghost formula/style rows from a fresh FT template. Anything truly
-  // important (real placement data) lives strictly above startRow1Based because
-  // we derived startRow1Based from the actual placement-name column.
   sheetXml = sheetXml.replace(
     /<row\s[^>]*r="(\d+)"[^>]*>[\s\S]*?<\/row>|<row\s[^>]*r="(\d+)"[^>]*\/>/g,
     (match, r1, r2) => {
       const rowNum = parseInt(r1 || r2, 10);
-      if (rowNum >= startRow1Based) return ""; // wipe everything in/after data zone
-      return match; // keep header/template/metadata
+      if (rowNum >= startRow1Based) return "";
+      return match;
     },
   );
-
   let nextRowNum = startRow1Based;
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ── FIX #3: Read the template row's style indexes per column so we can
-  // copy them onto new cells (especially for the date columns).
-  // ═══════════════════════════════════════════════════════════════════════════
   const tmplRowNum = ftData.TMPL_IDX + 1;
-  const tmplStyles = {}; // colLetter -> s="N"
-  const tmplCellRe = new RegExp(`<c\\s+r="([A-Z]+)${tmplRowNum}"([^>]*)`, "g");
+  const tmplStyles = {};
+  const tmplCellRe = new RegExp(`<c\s+r="([A-Z]+)${tmplRowNum}"([^>]*)`, "g");
   let tm;
   while ((tm = tmplCellRe.exec(sheetXml)) !== null) {
     const col = tm[1];
@@ -802,16 +861,11 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     const sM = attrs.match(/\bs="(\d+)"/);
     if (sM) tmplStyles[col] = sM[1];
   }
-
-  // ═══════════════════════════════════════════════════════════════════════════
-  // ── FIX #2: Build cells per row, then SORT by column index before joining.
-  // ── FIX #4: Drop x14ac:dyDescent (and the spans attribute too).
-  // ═══════════════════════════════════════════════════════════════════════════
   const newRowXmls = [];
   for (const row of outputRows) {
     if (row.skipped) continue;
-    const cells = []; // [{col, letter, xml}]
-
+    if (row.selected === false) continue;
+    const cells = [];
     const pushNumeric = (colIdx, val) => {
       if (
         colIdx === undefined ||
@@ -827,7 +881,6 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
         xml: `<c r="${letter}${nextRowNum}"${sAttr}><v>${Number(val)}</v></c>`,
       });
     };
-
     const pushStr = (colIdx, val) => {
       if (
         colIdx === undefined ||
@@ -843,26 +896,23 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
         xml: `<c r="${letter}${nextRowNum}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${xmlEsc(String(val))}</t></is></c>`,
       });
     };
-
     if (cols.siteID !== undefined && row.siteID)
       pushNumeric(cols.siteID, row.siteID);
     pushStr(cols.site, row.siteName || "");
     pushStr(cols.pn, row.pn);
     pushStr(cols.dim, row.dim || "1x1");
-    pushStr(cols.sd, row.sd || "");
-    pushStr(cols.ed, row.ed || "");
+    pushStr(cols.sd, formatDate(row.sd) || "");
+    pushStr(cols.ed, formatDate(row.ed) || "");
     pushStr(cols.type, row.type || "Pixel");
     pushStr(cols.ct, row.lp || "");
-
     if (cells.length) {
-      cells.sort((a, b) => a.col - b.col); // ✅ ascending column order
+      cells.sort((a, b) => a.col - b.col);
       newRowXmls.push(
         `<row r="${nextRowNum}">${cells.map((c) => c.xml).join("")}</row>`,
       );
     }
     nextRowNum++;
   }
-
   if (newRowXmls.length > 0) {
     const insertAt = sheetXml.lastIndexOf("</sheetData>");
     if (insertAt < 0)
@@ -871,7 +921,6 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
       sheetXml.slice(0, insertAt) +
       newRowXmls.join("") +
       sheetXml.slice(insertAt);
-
     const finalLastRow = nextRowNum - 1;
     const maxCol = Math.max(
       0,
@@ -882,10 +931,7 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
       `<dimension ref="A1:${colLetter(maxCol)}${finalLastRow}"`,
     );
   }
-
   fileMap[importPath] = new TextEncoder().encode(sheetXml);
-
-  // ── Rebuild ZIP (unchanged) ──
   const locals = [],
     cds = [];
   let offset = 0;
@@ -980,9 +1026,8 @@ async function generateXlsx(outputRows, ftData, rawBuf) {
     type: "application/vnd.ms-excel.sheet.macroEnabled.12",
   });
 }
-// ─── CLEAN XLSX IN-PLACE (preserves formatting like generateXlsx) ─────────────
+
 async function cleanXlsxInPlace(rawBuf) {
-  // ── ZIP helpers (same as generateXlsx) ──
   const CRC_T = (() => {
     const t = new Uint32Array(256);
     for (let i = 0; i < 256; i++) {
@@ -1007,18 +1052,6 @@ async function cleanXlsxInPlace(rawBuf) {
     (v >> 16) & 0xff,
     (v >> 24) & 0xff,
   ];
-  const cat = (arrays) => {
-    const total = arrays.reduce((s, a) => s + a.length, 0);
-    const out = new Uint8Array(total);
-    let off = 0;
-    for (const a of arrays) {
-      out.set(a, off);
-      off += a.length;
-    }
-    return out;
-  };
-
-  // ── unzip ──
   const b = new Uint8Array(rawBuf);
   const len = b.length;
   let eocdPos = -1;
@@ -1059,7 +1092,6 @@ async function cleanXlsxInPlace(rawBuf) {
     });
     cdPos += 46 + fnLen + extraLen + commentLen;
   }
-
   const decompress = async (entry) => {
     if (entry.compression === 0) return entry.compData;
     const ds = new DecompressionStream("deflate-raw");
@@ -1075,11 +1107,8 @@ async function cleanXlsxInPlace(rawBuf) {
     }
     return cat(chunks);
   };
-
   const fileMap = {};
   for (const entry of entries) fileMap[entry.fname] = await decompress(entry);
-
-  // ── XML <-> text entity helpers ──
   const decodeEnt = (s) =>
     s
       .replace(/&amp;/g, "&")
@@ -1093,13 +1122,10 @@ async function cleanXlsxInPlace(rawBuf) {
       .replace(/</g, "&lt;")
       .replace(/>/g, "&gt;")
       .replace(/"/g, "&quot;");
-
-  // ── 1. Clean us_privacy from sharedStrings.xml + find Static_Clicktag* indices ──
   const staticSstIdxs = new Set();
   let urlsFixed = 0;
   if (fileMap["xl/sharedStrings.xml"]) {
     let sst = new TextDecoder().decode(fileMap["xl/sharedStrings.xml"]);
-    // Locate <si> indices whose <t> text is Static_Clicktag*
     let siIdx = 0;
     sst.replace(/<si>([\s\S]*?)<\/si>/g, (full, inner) => {
       const tM = inner.match(/<t[^>]*>([\s\S]*?)<\/t>/);
@@ -1108,12 +1134,11 @@ async function cleanXlsxInPlace(rawBuf) {
       siIdx++;
       return full;
     });
-    // Strip us_privacy params from every <t> content
     sst = sst.replace(/<t([^>]*)>([\s\S]*?)<\/t>/g, (full, attrs, content) => {
       const txt = decodeEnt(content);
       if (!/us_privacy/i.test(txt)) return full;
       const cleaned = txt
-        .replace(/[?&]us_privacy=[^&#\s"'<>]*/gi, "")
+        .replace(/[?&]us_privacy=[^#\s"'<>]*/gi, "")
         .replace(/\?&/g, "?")
         .replace(/&&+/g, "&")
         .replace(/[?&]$/, "");
@@ -1123,8 +1148,6 @@ async function cleanXlsxInPlace(rawBuf) {
     });
     fileMap["xl/sharedStrings.xml"] = new TextEncoder().encode(sst);
   }
-
-  // ── 2. Find Import sheet path (same logic as generateXlsx) ──
   let sheetPath = null;
   if (fileMap["xl/workbook.xml"] && fileMap["xl/_rels/workbook.xml.rels"]) {
     const wb = new TextDecoder().decode(fileMap["xl/workbook.xml"]);
@@ -1135,9 +1158,10 @@ async function cleanXlsxInPlace(rawBuf) {
       wb.match(/name="Import"[^>]+r:id="([^"]+)"/i) ||
       wb.match(/r:id="([^"]+)"[^>]+name="Import"/i);
     if (ridM) {
+      const rId = ridM[1];
       const tM =
-        rels.match(new RegExp(`Id="${ridM[1]}"[^>]+Target="([^"]+)"`)) ||
-        rels.match(new RegExp(`Target="([^"]+)"[^>]+Id="${ridM[1]}"`));
+        rels.match(new RegExp(`Id="${rId}"[^>]+Target="([^"]+)"`)) ||
+        rels.match(new RegExp(`Target="([^"]+)"[^>]+Id="${rId}"`));
       if (tM) {
         let t = tM[1].replace(/^\//, "");
         if (!t.startsWith("xl/")) t = "xl/" + t;
@@ -1145,16 +1169,12 @@ async function cleanXlsxInPlace(rawBuf) {
       }
     }
   }
-  // Fallback: first worksheet
   if (!sheetPath)
     sheetPath = Object.keys(fileMap).find(
       (k) => k.startsWith("xl/worksheets/sheet") && k.endsWith(".xml"),
     );
   if (!sheetPath) throw new Error("No worksheet found in file");
-
   let sheetXml = new TextDecoder().decode(fileMap[sheetPath]);
-
-  // ── 3. Locate Static_Clicktag* column letter ──
   const colToNum = (s) => {
     let n = 0;
     for (const ch of s) n = n * 26 + (ch.charCodeAt(0) - 64);
@@ -1169,10 +1189,7 @@ async function cleanXlsxInPlace(rawBuf) {
     }
     return s;
   };
-
   const staticCols = new Set();
-  // Scan every <c ...> to find header cells referencing a Static_Clicktag* shared string
-  // OR inline string == Static_Clicktag*
   const cellScanRe = /<c\s+r="([A-Z]+)(\d+)"([^>]*)(\/>|>([\s\S]*?)<\/c>)/g;
   let m;
   while ((m = cellScanRe.exec(sheetXml)) !== null) {
@@ -1188,15 +1205,13 @@ async function cleanXlsxInPlace(rawBuf) {
         staticCols.add(col);
     }
   }
-
-  // ── 4. Clean us_privacy from inline strings in sheet XML ──
   sheetXml = sheetXml.replace(
     /<t([^>]*)>([\s\S]*?)<\/t>/g,
     (full, attrs, content) => {
       const txt = decodeEnt(content);
       if (!/us_privacy/i.test(txt)) return full;
       const cleaned = txt
-        .replace(/[?&]us_privacy=[^&#\s"'<>]*/gi, "")
+        .replace(/[?&]us_privacy=[^#\s"'<>]*/gi, "")
         .replace(/\?&/g, "?")
         .replace(/&&+/g, "&")
         .replace(/[?&]$/, "");
@@ -1205,14 +1220,10 @@ async function cleanXlsxInPlace(rawBuf) {
       return `<t${attrs}>${encodeEnt(cleaned)}</t>`;
     },
   );
-
-  // ── 5. Remove Static_Clicktag* columns AND shift later columns left ──
   let colsRemoved = 0;
   if (staticCols.size > 0) {
-    // Process highest column first so earlier shifts don't break indices
     const sortedNums = [...staticCols].map(colToNum).sort((a, b) => b - a);
     for (const removeNum of sortedNums) {
-      // Drop every cell in that column, shift later cols left by 1
       sheetXml = sheetXml.replace(
         /<c\s+r="([A-Z]+)(\d+)"([^>]*)(\/>|>[\s\S]*?<\/c>)/g,
         (full, col, row, attrs, body) => {
@@ -1223,7 +1234,6 @@ async function cleanXlsxInPlace(rawBuf) {
           return full;
         },
       );
-      // Adjust row spans
       sheetXml = sheetXml.replace(
         /(<row\s+[^>]*?)spans="(\d+):(\d+)"/g,
         (full, pre, s, e) => {
@@ -1233,7 +1243,6 @@ async function cleanXlsxInPlace(rawBuf) {
             : full;
         },
       );
-      // Adjust dimension
       sheetXml = sheetXml.replace(
         /<dimension\s+ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/,
         (full, sc, sr, ec, er) => {
@@ -1243,7 +1252,6 @@ async function cleanXlsxInPlace(rawBuf) {
             : full;
         },
       );
-      // Adjust <col min="N" max="M" .../> entries
       sheetXml = sheetXml.replace(/<col\s+([^/]*?)\/>/g, (full, inside) => {
         const mnM = inside.match(/\bmin="(\d+)"/),
           mxM = inside.match(/\bmax="(\d+)"/);
@@ -1262,10 +1270,7 @@ async function cleanXlsxInPlace(rawBuf) {
       colsRemoved++;
     }
   }
-
   fileMap[sheetPath] = new TextEncoder().encode(sheetXml);
-
-  // ── 6. Rebuild ZIP (same as generateXlsx) ──
   const locals = [],
     cds = [];
   let offset = 0;
@@ -1356,7 +1361,6 @@ async function cleanXlsxInPlace(rawBuf) {
     0x00,
   ]);
   const newZip = cat([...locals, cdData, eocd]);
-
   return {
     blob: new Blob([newZip.buffer], {
       type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
@@ -1379,7 +1383,6 @@ function generateCleanedXlsx(cleanedSheets) {
   });
 }
 
-// ─── UI COMPONENTS ────────────────────────────────────────────────────────────
 function DropZone({ label, hint, step, file, onFile, accept }) {
   const inputRef = useRef();
   const [drag, setDrag] = useState(false);
@@ -1558,7 +1561,186 @@ function StatusBar({ status }) {
   );
 }
 
-function PreviewTable({ rows, onChangeRow }) {
+function SitePicker({ row, rowIndex, siteList, onChangeRow }) {
+  const [query, setQuery] = useState("");
+  const [open, setOpen] = useState(false);
+  const [rect, setRect] = useState(null);
+  const inputWrapRef = useRef(null);
+  const dropdownRef = useRef(null);
+
+  const matches = (() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return [];
+    const starts = [];
+    const contains = [];
+    for (const s of siteList) {
+      const ln = s.name.toLowerCase();
+      if (ln.startsWith(q)) starts.push(s);
+      else if (ln.includes(q)) contains.push(s);
+    }
+    return [...starts, ...contains].slice(0, 30);
+  })();
+
+  const updateRect = useCallback(() => {
+    if (!inputWrapRef.current) return;
+    const r = inputWrapRef.current.getBoundingClientRect();
+    setRect({ top: r.bottom, left: r.left, width: r.width });
+  }, []);
+
+  useLayoutEffect(() => {
+    if (open) updateRect();
+  }, [open, updateRect]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handler = () => updateRect();
+    window.addEventListener("scroll", handler, true);
+    window.addEventListener("resize", handler);
+    return () => {
+      window.removeEventListener("scroll", handler, true);
+      window.removeEventListener("resize", handler);
+    };
+  }, [open, updateRect]);
+
+  // Close the picker when clicking anywhere outside the input or the
+  // portal-rendered dropdown (which lives outside this component's DOM tree).
+  useEffect(() => {
+    if (!open) return;
+    const handleClick = (e) => {
+      if (
+        inputWrapRef.current?.contains(e.target) ||
+        dropdownRef.current?.contains(e.target)
+      ) {
+        return;
+      }
+      setOpen(false);
+    };
+    document.addEventListener("mousedown", handleClick);
+    return () => document.removeEventListener("mousedown", handleClick);
+  }, [open]);
+
+  const pick = (s) => {
+    onChangeRow(rowIndex, { siteID: s.id, siteName: s.name });
+    setQuery("");
+    setOpen(false);
+  };
+
+  return (
+    <div style={{ marginBottom: 5 }}>
+      <div style={{ position: "relative" }} ref={inputWrapRef}>
+        <i
+          className="ti ti-search"
+          style={{
+            position: "absolute",
+            left: 7,
+            top: "50%",
+            transform: "translateY(-50%)",
+            fontSize: 12,
+            color: "var(--color-text-secondary)",
+            pointerEvents: "none",
+          }}
+        />
+        <input
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setOpen(true);
+          }}
+          onFocus={() => setOpen(true)}
+          placeholder="Search all sites..."
+          style={{
+            fontSize: 12,
+            width: "100%",
+            maxWidth: 235,
+            boxSizing: "border-box",
+            padding: "4px 6px 4px 24px",
+            borderRadius: 6,
+            border: "0.5px solid var(--color-border-secondary)",
+            background: "var(--color-background-primary)",
+            color: "var(--color-text-primary)",
+          }}
+        />
+      </div>
+      {open &&
+        query.trim() &&
+        rect &&
+        createPortal(
+          <div
+            ref={dropdownRef}
+            style={{
+              position: "fixed",
+              zIndex: 9999,
+              top: rect.top + 2,
+              left: rect.left,
+              width: "max-content",
+              minWidth: rect.width,
+              maxWidth: 320,
+              maxHeight: 220,
+              overflowY: "auto",
+              background: "var(--color-background-primary)",
+              border: "0.5px solid var(--color-border-secondary)",
+              borderRadius: 8,
+              boxShadow: "0 4px 14px rgba(0,0,0,0.35)",
+            }}
+          >
+            {matches.length ? (
+              matches.map((s) => (
+                <div
+                  key={s.id}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    pick(s);
+                  }}
+                  style={{
+                    padding: "6px 10px",
+                    fontSize: 12,
+                    cursor: "pointer",
+                    color: "var(--color-text-primary)",
+                    background:
+                      s.id === row.siteID
+                        ? "var(--color-background-info)"
+                        : "transparent",
+                    whiteSpace: "nowrap",
+                  }}
+                  onMouseEnter={(e) =>
+                    (e.currentTarget.style.background =
+                      "var(--color-background-secondary)")
+                  }
+                  onMouseLeave={(e) =>
+                    (e.currentTarget.style.background =
+                      s.id === row.siteID
+                        ? "var(--color-background-info)"
+                        : "transparent")
+                  }
+                >
+                  {s.name} <span style={{ opacity: 0.6 }}>({s.id})</span>
+                </div>
+              ))
+            ) : (
+              <div
+                style={{
+                  padding: "6px 10px",
+                  fontSize: 12,
+                  color: "var(--color-text-secondary)",
+                }}
+              >
+                No sites found
+              </div>
+            )}
+          </div>,
+          document.body,
+        )}
+    </div>
+  );
+}
+
+function PreviewTable({
+  rows,
+  onChangeRow,
+  selectMode,
+  onToggleSelect,
+  siteList,
+}) {
   return (
     <div
       style={{
@@ -1573,13 +1755,29 @@ function PreviewTable({ rows, onChangeRow }) {
         >
           <thead>
             <tr style={{ background: "var(--color-background-secondary)" }}>
+              {selectMode && (
+                <th
+                  style={{
+                    padding: "8px 8px",
+                    textAlign: "center",
+                    fontSize: 11,
+                    fontWeight: 600,
+                    color: "var(--color-text-secondary)",
+                    borderBottom: "0.5px solid var(--color-border-secondary)",
+                    width: "3%",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  <i className="ti ti-check" style={{ fontSize: 12 }} />
+                </th>
+              )}
               {[
-                ["Placement", "36%"],
-                ["Publisher", "12%"],
-                ["Site & ID", "27%"],
-                ["Dim", "7%"],
-                ["Start", "9%"],
-                ["End", "9%"],
+                ["Placement", "33%"],
+                ["Publisher", "11%"],
+                ["Site & ID", "24%"],
+                ["Dim", "6%"],
+                ["Start date", "11%"],
+                ["End date", "11%"],
               ].map(([h, w]) => (
                 <th
                   key={h}
@@ -1606,8 +1804,21 @@ function PreviewTable({ rows, onChangeRow }) {
                 style={{
                   borderBottom: "0.5px solid var(--color-border-tertiary)",
                   background: "var(--color-background-primary)",
+                  opacity: selectMode && !r.skipped && !r.selected ? 0.45 : 1,
                 }}
               >
+                {selectMode && (
+                  <td style={{ padding: "9px 8px", textAlign: "center" }}>
+                    {!r.skipped && (
+                      <input
+                        type="checkbox"
+                        checked={!!r.selected}
+                        onChange={(e) => onToggleSelect(i, e.target.checked)}
+                        style={{ cursor: "pointer" }}
+                      />
+                    )}
+                  </td>
+                )}
                 <td style={{ padding: "9px 12px", maxWidth: 0 }}>
                   <div
                     style={{ display: "flex", alignItems: "center", gap: 8 }}
@@ -1660,7 +1871,7 @@ function PreviewTable({ rows, onChangeRow }) {
                     </span>
                   ) : (
                     <span style={{ color: "var(--color-text-secondary)" }}>
-                      —
+                      -
                     </span>
                   )}
                 </td>
@@ -1672,10 +1883,18 @@ function PreviewTable({ rows, onChangeRow }) {
                         fontSize: 12,
                       }}
                     >
-                      —
+                      -
                     </span>
                   ) : (
                     <div>
+                      {siteList && siteList.length > 0 && (
+                        <SitePicker
+                          row={r}
+                          rowIndex={i}
+                          siteList={siteList}
+                          onChangeRow={onChangeRow}
+                        />
+                      )}
                       <select
                         value={String(r.siteID || "")}
                         onChange={(e) => {
@@ -1710,7 +1929,7 @@ function PreviewTable({ rows, onChangeRow }) {
                           cursor: "pointer",
                         }}
                       >
-                        <option value="">— leave blank —</option>
+                        <option value="">- leave blank -</option>
                         {r.candidates.map((s) => (
                           <option key={s.id} value={String(s.id)}>
                             {s.name}
@@ -1719,7 +1938,11 @@ function PreviewTable({ rows, onChangeRow }) {
                         {r.siteID > 0 &&
                           !r.candidates.find((c) => c.id === r.siteID) && (
                             <option value={String(r.siteID)}>
-                              {r.siteName} ({r.siteID})
+                              {new RegExp(`\\(${r.siteID}\\)\\s*$`).test(
+                                r.siteName,
+                              )
+                                ? r.siteName
+                                : `${r.siteName} (${r.siteID})`}
                             </option>
                           )}
                       </select>
@@ -1739,7 +1962,7 @@ function PreviewTable({ rows, onChangeRow }) {
                             no match
                           </span>
                         ) : r.siteID ? (
-                          `ID ${r.siteID} · ${r.candidates.length} option${r.candidates.length !== 1 ? "s" : ""}`
+                          `ID ${r.siteID} - ${r.candidates.length} option${r.candidates.length !== 1 ? "s" : ""}`
                         ) : (
                           `${r.candidates.length} option${r.candidates.length !== 1 ? "s" : ""}`
                         )}
@@ -1765,7 +1988,7 @@ function PreviewTable({ rows, onChangeRow }) {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {r.sd || "—"}
+                  {r.sd || "-"}
                 </td>
                 <td
                   style={{
@@ -1775,7 +1998,7 @@ function PreviewTable({ rows, onChangeRow }) {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {r.ed || "—"}
+                  {r.ed || "-"}
                 </td>
               </tr>
             ))}
@@ -1792,18 +2015,23 @@ function PreviewTable({ rows, onChangeRow }) {
             color: "var(--color-text-secondary)",
           }}
         >
-          + {rows.length - 120} more rows — all included in download
+          + {rows.length - 120} more rows - all included in download
         </div>
       )}
     </div>
   );
 }
 
-function StatCards({ rows }) {
-  const written = rows.filter((r) => !r.skipped).length;
+function StatCards({ rows, selectMode }) {
+  const written = rows.filter(
+    (r) => !r.skipped && (!selectMode || r.selected),
+  ).length;
   const skipped = rows.filter((r) => r.skipped).length;
   const attention = rows.filter(
-    (r) => !r.skipped && (r.noMatch || r.candidates.length > 1),
+    (r) =>
+      !r.skipped &&
+      (!selectMode || r.selected) &&
+      (r.noMatch || r.candidates.length > 1),
   ).length;
   return (
     <div
@@ -1815,7 +2043,11 @@ function StatCards({ rows }) {
       }}
     >
       {[
-        { label: "New rows", value: written, color: "success" },
+        {
+          label: selectMode ? "Selected to write" : "New rows",
+          value: written,
+          color: "success",
+        },
         { label: "Already in sheet", value: skipped, color: "secondary" },
         {
           label: "Need attention",
@@ -1867,6 +2099,7 @@ function FillerTab({ mode }) {
   const [preview, setPreview] = useState(null);
   const [processing, setProcessing] = useState(false);
   const [siteList, setSiteList] = useState([]);
+  const [selectMode, setSelectMode] = useState(false);
   const rawBufRef = useRef(null);
 
   const reset = () => {
@@ -1876,6 +2109,7 @@ function FillerTab({ mode }) {
     setStatus(null);
     setOverrides({ sd: "", ed: "", pub: "" });
     setSiteList([]);
+    setSelectMode(false);
     rawBufRef.current = null;
   };
 
@@ -1884,8 +2118,9 @@ function FillerTab({ mode }) {
     const newRows = cur.rows.map((r) => {
       if (r.skipped) return r;
       const ep = newPub?.trim() ? newPub.trim() : r._originalPub;
-      const cands = getCandidates(ep, curSL);
-      const best = pickBest(cands);
+      const rawCands = getCandidates(ep, curSL);
+      const best = pickBest(rawCands, ep, curSL);
+      const cands = mergeBestIntoCandidates(rawCands, best);
       return {
         ...r,
         effectivePub: ep,
@@ -1901,14 +2136,13 @@ function FillerTab({ mode }) {
   const handlePreview = async () => {
     if (!prereqFile || !ftFile) return;
     setProcessing(true);
-    setStatus({ type: "info", msg: "Reading files…" });
+    setStatus({ type: "info", msg: "Reading files..." });
     try {
       const [prereqResult, ftResult] = await Promise.all([
         readXlsx(prereqFile),
         readXlsx(ftFile),
       ]);
       rawBufRef.current = ftResult.rawBuf;
-
       let placements, fmt;
       if (mode === "dentsu") {
         placements = parseDentsuPrereq(prereqResult.sheets);
@@ -1922,21 +2156,18 @@ function FillerTab({ mode }) {
         if (!placements.length)
           throw new Error("No placements found. Check format.");
       }
-
       const ftData = parseFTSheet(ftResult.sheets);
       if (!ftData)
         throw new Error("Could not find Import sheet in the FT file.");
-
       setSiteList(ftData.siteList);
       const outputRows = buildOutputRows(placements, ftData, mode, overrides);
       const attention = outputRows.filter(
         (r) => !r.skipped && (r.noMatch || r.candidates.length > 1),
       ).length;
-
       setPreview({ rows: outputRows, ftData, fmt });
       setStatus({
         type: attention > 0 ? "warning" : "success",
-        msg: `Format: ${fmt} — ${outputRows.filter((r) => !r.skipped).length} new · ${outputRows.filter((r) => r.skipped).length} already in sheet${attention > 0 ? ` · ${attention} need attention` : ""}.`,
+        msg: `Format: ${fmt} - ${outputRows.filter((r) => !r.skipped).length} new · ${outputRows.filter((r) => r.skipped).length} already in sheet${attention > 0 ? ` · ${attention} need attention` : ""}.`,
       });
     } catch (err) {
       setStatus({ type: "error", msg: err.message });
@@ -1946,7 +2177,7 @@ function FillerTab({ mode }) {
 
   const handleDownload = async () => {
     if (!preview || !rawBufRef.current) return;
-    setStatus({ type: "info", msg: "Building file…" });
+    setStatus({ type: "info", msg: "Building file..." });
     try {
       const blob = await generateXlsx(
         preview.rows,
@@ -1964,6 +2195,7 @@ function FillerTab({ mode }) {
       setStatus({ type: "error", msg: "Failed: " + err.message });
     }
   };
+
   const handleChangeRow = (i, patch) => {
     if (!preview) return;
     const rows = [...preview.rows];
@@ -1971,11 +2203,32 @@ function FillerTab({ mode }) {
     setPreview({ ...preview, rows });
   };
 
-  const written = preview?.rows.filter((r) => !r.skipped).length ?? 0;
-  const attention =
-    preview?.rows.filter(
-      (r) => !r.skipped && (r.noMatch || r.candidates.length > 1),
-    ).length ?? 0;
+  const handleToggleSelect = (i, checked) => {
+    if (!preview) return;
+    const rows = [...preview.rows];
+    rows[i] = { ...rows[i], selected: checked };
+    setPreview({ ...preview, rows });
+  };
+
+  const handleSelectAll = (checked) => {
+    if (!preview) return;
+    const rows = preview.rows.map((r) =>
+      r.skipped ? r : { ...r, selected: checked },
+    );
+    setPreview({ ...preview, rows });
+  };
+
+  const written = selectMode
+    ? (preview?.rows.filter((r) => !r.skipped && r.selected).length ?? 0)
+    : (preview?.rows.filter((r) => !r.skipped).length ?? 0);
+  const attention = selectMode
+    ? (preview?.rows.filter(
+        (r) =>
+          !r.skipped && r.selected && (r.noMatch || r.candidates.length > 1),
+      ).length ?? 0)
+    : (preview?.rows.filter(
+        (r) => !r.skipped && (r.noMatch || r.candidates.length > 1),
+      ).length ?? 0);
   const overrideCandidates = overrides.pub.trim()
     ? getCandidates(overrides.pub, siteList)
     : [];
@@ -2124,7 +2377,9 @@ function FillerTab({ mode }) {
                     ? `✓ ${overrideCandidates.length} match${overrideCandidates.length > 1 ? "es" : ""}: ${overrideCandidates
                         .slice(0, 2)
                         .map((s) => s.name)
-                        .join(", ")}${overrideCandidates.length > 2 ? "…" : ""}`
+                        .join(
+                          ", ",
+                        )}${overrideCandidates.length > 2 ? "..." : ""}`
                     : siteList.length
                       ? "⚠ No match in site lookups"
                       : "Load FT file first to validate"}
@@ -2148,6 +2403,8 @@ function FillerTab({ mode }) {
             background: "var(--color-background-secondary)",
             border: "0.5px solid var(--color-border-tertiary)",
             marginBottom: "1rem",
+            gap: 12,
+            flexWrap: "wrap",
           }}
         >
           <div>
@@ -2155,26 +2412,76 @@ function FillerTab({ mode }) {
               Match each publisher to a site
             </div>
             <div style={{ fontSize: 12, color: "var(--color-text-secondary)" }}>
-              {written} new placement{written !== 1 ? "s" : ""} ·{" "}
+              {written} {selectMode ? "selected" : "new"} placement
+              {written !== 1 ? "s" : ""} ·{" "}
               {preview.rows.filter((r) => r.skipped).length} already in sheet
             </div>
           </div>
-          <button
-            onClick={handleDownload}
-            style={{
-              fontWeight: 600,
-              display: "flex",
-              alignItems: "center",
-              gap: 7,
-              padding: "9px 18px",
-              borderRadius: 8,
-              fontSize: 13,
-              flexShrink: 0,
-            }}
-          >
-            Apply &amp; build file{" "}
-            <i className="ti ti-arrow-right" style={{ fontSize: 14 }} />
-          </button>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <label
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 6,
+                fontSize: 12,
+                color: "var(--color-text-secondary)",
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={selectMode}
+                onChange={(e) => {
+                  const checked = e.target.checked;
+                  setSelectMode(checked);
+                  if (checked) handleSelectAll(true);
+                }}
+                style={{ cursor: "pointer" }}
+              />
+              Choose specific placements
+            </label>
+            {selectMode && (
+              <>
+                <button
+                  onClick={() => handleSelectAll(true)}
+                  style={{
+                    fontSize: 12,
+                    padding: "5px 10px",
+                    color: "var(--color-text-secondary)",
+                  }}
+                >
+                  Select all
+                </button>
+                <button
+                  onClick={() => handleSelectAll(false)}
+                  style={{
+                    fontSize: 12,
+                    padding: "5px 10px",
+                    color: "var(--color-text-secondary)",
+                  }}
+                >
+                  Deselect all
+                </button>
+              </>
+            )}
+            <button
+              onClick={handleDownload}
+              style={{
+                fontWeight: 600,
+                display: "flex",
+                alignItems: "center",
+                gap: 7,
+                padding: "9px 18px",
+                borderRadius: 8,
+                fontSize: 13,
+                flexShrink: 0,
+              }}
+            >
+              Apply and build file{" "}
+              <i className="ti ti-arrow-right" style={{ fontSize: 14 }} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -2192,7 +2499,7 @@ function FillerTab({ mode }) {
           }}
         >
           <i className="ti ti-eye" style={{ fontSize: 14 }} />
-          {processing ? "Processing…" : "Preview"}
+          {processing ? "Processing..." : "Preview"}
         </button>
         {(prereqFile || ftFile || preview) && (
           <button
@@ -2212,7 +2519,7 @@ function FillerTab({ mode }) {
 
       {preview && (
         <div>
-          <StatCards rows={preview.rows} />
+          <StatCards rows={preview.rows} selectMode={selectMode} />
           {attention > 0 && (
             <div
               style={{
@@ -2229,11 +2536,17 @@ function FillerTab({ mode }) {
               }}
             >
               <i className="ti ti-alert-triangle" style={{ flexShrink: 0 }} />
-              Use the Site &amp; ID dropdown to resolve publishers before
+              Use the Site and ID dropdown to resolve publishers before
               downloading.
             </div>
           )}
-          <PreviewTable rows={preview.rows} onChangeRow={handleChangeRow} />
+          <PreviewTable
+            rows={preview.rows}
+            onChangeRow={handleChangeRow}
+            selectMode={selectMode}
+            onToggleSelect={handleToggleSelect}
+            siteList={siteList}
+          />
         </div>
       )}
     </div>
@@ -2257,12 +2570,11 @@ function TagCleanerTab() {
   const handlePreview = async () => {
     if (!file) return;
     setProcessing(true);
-    setStatus({ type: "info", msg: "Cleaning file…" });
+    setStatus({ type: "info", msg: "Cleaning file..." });
     try {
       const rawBuf = await file.arrayBuffer();
       const { blob, stats } = await cleanXlsxInPlace(rawBuf);
       cleanedBlobRef.current = blob;
-
       const cleanedBuf = await blob.arrayBuffer();
       const wb = XLSX.read(cleanedBuf, { type: "array", cellDates: true });
       const firstSheet = wb.SheetNames[0];
@@ -2270,7 +2582,6 @@ function TagCleanerTab() {
         header: 1,
         defval: "",
       });
-
       setPreview({ sheetName: firstSheet, rows: aoa, stats });
       setStatus({
         type: "success",
@@ -2294,11 +2605,9 @@ function TagCleanerTab() {
   const handleLiveTracker = async () => {
     if (!cleanedBlobRef.current) return;
     setProcessing(true);
-    setStatus({ type: "info", msg: "Building live trackers…" });
+    setStatus({ type: "info", msg: "Building live trackers..." });
     try {
       const rawBuf = await cleanedBlobRef.current.arrayBuffer();
-
-      // ── ZIP helpers ──────────────────────────────────────────────────────
       const CRC_T = (() => {
         const t = new Uint32Array(256);
         for (let i = 0; i < 256; i++) {
@@ -2325,18 +2634,6 @@ function TagCleanerTab() {
         (v >> 16) & 0xff,
         (v >> 24) & 0xff,
       ];
-      const cat = (arrays) => {
-        const total = arrays.reduce((s, a) => s + a.length, 0);
-        const out = new Uint8Array(total);
-        let off = 0;
-        for (const a of arrays) {
-          out.set(a, off);
-          off += a.length;
-        }
-        return out;
-      };
-
-      // ── Parse ZIP ────────────────────────────────────────────────────────
       const b = new Uint8Array(rawBuf);
       const len = b.length;
       let eocdPos = -1;
@@ -2378,7 +2675,6 @@ function TagCleanerTab() {
         });
         cdPos += 46 + fnLen + extraLen + commentLen;
       }
-
       const decompress = async (entry) => {
         if (entry.compression === 0) return entry.compData;
         const ds = new DecompressionStream("deflate-raw");
@@ -2394,16 +2690,10 @@ function TagCleanerTab() {
         }
         return cat(chunks);
       };
-
       const fileMap = {};
       for (const entry of entries)
         fileMap[entry.fname] = await decompress(entry);
-
-      // ── Read AOA from sharedStrings + sheet to extract metadata ──────────
-      // Use XLSX.js on the cleaned blob to get structured data
       const wb = XLSX.read(rawBuf, { type: "array", cellDates: true });
-
-      // Find the sheet (first sheet that has "pixel" column)
       let targetSheetName = null;
       let aoa = null;
       for (const sn of wb.SheetNames) {
@@ -2411,7 +2701,6 @@ function TagCleanerTab() {
           header: 1,
           defval: "",
         });
-        // Look for header row with "pixel" column
         const hdrRowIdx = rows.findIndex((row) =>
           row.some((cell) => String(cell).toLowerCase().trim() === "pixel"),
         );
@@ -2425,9 +2714,6 @@ function TagCleanerTab() {
         throw new Error(
           "No sheet with 'pixel' column found in the cleaned file.",
         );
-
-      // ── Extract advertiser ID from row 5 (index 4): e.g. "Sleepwell (EV) [37035]" ──
-      // Scan rows 0-9 for a cell containing [...] with a number
       let advertiserID = "";
       for (let r = 0; r < Math.min(10, aoa.length); r++) {
         for (const cell of aoa[r]) {
@@ -2443,10 +2729,7 @@ function TagCleanerTab() {
         throw new Error(
           "Could not find Advertiser ID (expected [number] in first 10 rows).",
         );
-
-      // ── Extract campaign ID from row 7 (index 6): a standalone number cell ──
       let campaignID = "";
-      // Scan rows 5-9 for a cell that is purely numeric and looks like a campaign ID
       for (let r = 4; r < Math.min(12, aoa.length); r++) {
         for (const cell of aoa[r]) {
           const s = String(cell).trim();
@@ -2461,10 +2744,8 @@ function TagCleanerTab() {
         throw new Error(
           "Could not find Campaign ID (expected 5-7 digit number in rows 5-12).",
         );
-
-      // ── Find header row and column indices ───────────────────────────────
-      let hdrRowIdx = -1;
-      let placIDCol = -1,
+      let hdrRowIdx = -1,
+        placIDCol = -1,
         pixelCol = -1;
       for (let r = 0; r < aoa.length; r++) {
         const row = aoa[r];
@@ -2482,15 +2763,12 @@ function TagCleanerTab() {
         throw new Error(
           "Could not find header row with 'placement_id' and 'pixel' columns.",
         );
-
-      // ── Find sheet XML path ──────────────────────────────────────────────
       let sheetPath = null;
       if (fileMap["xl/workbook.xml"] && fileMap["xl/_rels/workbook.xml.rels"]) {
         const wbStr = new TextDecoder().decode(fileMap["xl/workbook.xml"]);
         const relsStr = new TextDecoder().decode(
           fileMap["xl/_rels/workbook.xml.rels"],
         );
-        // Find the target sheet name
         const escapedName = targetSheetName.replace(
           /[.*+?^${}()|[\]\\]/g,
           "\\$&",
@@ -2530,23 +2808,15 @@ function TagCleanerTab() {
         );
       }
       if (!sheetPath) throw new Error("Cannot find sheet XML.");
-
-      // ── Patch the sheet XML: replace pixel column cells with live tracker URLs ──
       let sheetXml = new TextDecoder().decode(fileMap[sheetPath]);
-
-      // Build a map: Excel row number → placement ID
-      // hdrRowIdx is 0-based in aoa; Excel row = hdrRowIdx + 1 (1-based)
-      // Data rows start at hdrRowIdx + 1 in aoa = Excel row hdrRowIdx + 2
       const placIDsByExcelRow = {};
       for (let r = hdrRowIdx + 1; r < aoa.length; r++) {
         const placID = String(aoa[r][placIDCol] || "").trim();
         if (placID && /^\d+$/.test(placID)) {
-          const excelRow = r + 1; // 0-based aoa → 1-based Excel
+          const excelRow = r + 1;
           placIDsByExcelRow[excelRow] = placID;
         }
       }
-
-      // Column letter for pixelCol
       const numToCol = (n) => {
         let s = "";
         n++;
@@ -2558,11 +2828,7 @@ function TagCleanerTab() {
         return s;
       };
       const pixelColLetter = numToCol(pixelCol);
-
       let trackerCount = 0;
-
-      // Replace each pixel cell with live tracker URL
-      // Match <c r="COL{ROW}" ...>...</c> where COL === pixelColLetter
       sheetXml = sheetXml.replace(
         new RegExp(
           `<c\\s+r="${pixelColLetter}(\\d+)"([^>]*?)(?:\\/>|>([\\s\\S]*?)<\\/c>)`,
@@ -2571,48 +2837,111 @@ function TagCleanerTab() {
         (match, rowNum, attrs, inner) => {
           const excelRow = parseInt(rowNum, 10);
           const placID = placIDsByExcelRow[excelRow];
-          if (!placID) return match; // no placement ID for this row — leave unchanged
-
+          if (!placID) return match;
           const url = `https://ad-events.flashtalking.com/ft.event?${advertiserID};${campaignID};${placID};50126;201;[cachebuster]`;
           trackerCount++;
-
-          // Write as inline string cell, preserving any style attribute
           const sM = attrs.match(/\bs="(\d+)"/);
           const sAttr = sM ? ` s="${sM[1]}"` : "";
           return `<c r="${pixelColLetter}${excelRow}"${sAttr} t="inlineStr"><is><t xml:space="preserve">${url}</t></is></c>`;
         },
       );
-
-      // Also handle rows where pixel cell doesn't exist yet (empty) — insert new cells
-      // We need to inject cells for rows in placIDsByExcelRow that weren't matched above
       const matchedRows = new Set();
       const checkRe = new RegExp(`<c\\s+r="${pixelColLetter}(\\d+)"`, "g");
       let checkM;
       while ((checkM = checkRe.exec(sheetXml)) !== null) {
         matchedRows.add(parseInt(checkM[1], 10));
       }
-
-      // For unmatched rows, inject the cell into the existing <row r="N"> element
-      for (const [excelRowStr, placID] of Object.entries(placIDsByExcelRow)) {
-        const excelRow = parseInt(excelRowStr, 10);
-        if (matchedRows.has(excelRow)) continue;
-
-        const url = `https://ad-events.flashtalking.com/ft.event?${advertiserID};${campaignID};${placID};50126;201;[cachebuster]`;
-        const newCell = `<c r="${pixelColLetter}${excelRow}" t="inlineStr"><is><t xml:space="preserve">${url}</t></is></c>`;
-
-        // Find the row and append cell before </row>
-        sheetXml = sheetXml.replace(
-          new RegExp(`(<row[^>]+r="${excelRow}"[^>]*>)([\\s\\S]*?)(<\\/row>)`),
-          (full, open, cells, close) => {
-            trackerCount++;
-            return open + cells + newCell + close;
-          },
-        );
+      // Only inject a brand-new cell for rows whose pixel cell did NOT
+      // already exist (and therefore wasn't touched by the first pass above).
+      // Without this filter, rows already handled by pass 1 would get a
+      // second <c r="..."> at the same coordinate, producing invalid OOXML
+      // that Excel flags as "unreadable content" and silently repairs.
+      const injectMap = {};
+      for (const [rowNum, placID] of Object.entries(placIDsByExcelRow)) {
+        if (!matchedRows.has(parseInt(rowNum, 10))) injectMap[rowNum] = placID;
       }
-
+      const colLetterToNum = (letters) => {
+        let n = 0;
+        for (const ch of letters) n = n * 26 + (ch.charCodeAt(0) - 64);
+        return n;
+      };
+      const pixelColNum = colLetterToNum(pixelColLetter);
+      const cellTagRe = /<c\s+r="([A-Z]+)\d+"[^>]*(?:\/>|>[\s\S]*?<\/c>)/g;
+      const colNumToLetter = (n) => {
+        let s = "";
+        while (n > 0) {
+          n--;
+          s = String.fromCharCode(65 + (n % 26)) + s;
+          n = Math.floor(n / 26);
+        }
+        return s;
+      };
+      let maxInjectedRow = 0;
+      sheetXml = sheetXml.replace(
+        /(<row[^>]+r="(\d+)"[^>]*>)([\s\S]*?)(<\/row>)/g,
+        (full, open, rowNum, cells, close) => {
+          const placID = injectMap[rowNum];
+          if (!placID) return full;
+          const url = `https://ad-events.flashtalking.com/ft.event?${advertiserID};${campaignID};${placID};50126;201;[cachebuster]`;
+          const newCell = `<c r="${pixelColLetter}${rowNum}" t="inlineStr"><is><t xml:space="preserve">${url}</t></is></c>`;
+          trackerCount++;
+          maxInjectedRow = Math.max(maxInjectedRow, parseInt(rowNum, 10));
+          // Insert in ascending column order, as required by OOXML, instead
+          // of always appending at the end (which corrupts the row when the
+          // pixel column isn't the last column present).
+          let insertAt = cells.length;
+          let m;
+          cellTagRe.lastIndex = 0;
+          while ((m = cellTagRe.exec(cells)) !== null) {
+            if (colLetterToNum(m[1]) > pixelColNum) {
+              insertAt = m.index;
+              break;
+            }
+          }
+          // Widen this row's spans attribute (if present) so it covers the
+          // pixel column — a stale spans range that excludes a real cell is
+          // exactly the kind of inconsistency Excel treats as corrupt content.
+          let newOpen = open.replace(
+            /spans="(\d+):(\d+)"/,
+            (spanFull, lo, hi) => {
+              const newLo = Math.min(parseInt(lo, 10), pixelColNum);
+              const newHi = Math.max(parseInt(hi, 10), pixelColNum);
+              return `spans="${newLo}:${newHi}"`;
+            },
+          );
+          return (
+            newOpen +
+            cells.slice(0, insertAt) +
+            newCell +
+            cells.slice(insertAt) +
+            close
+          );
+        },
+      );
+      // Widen the worksheet's overall <dimension> so its column/row range
+      // covers every injected pixel cell. Leaving the old (narrower) range
+      // in place is the same class of inconsistency as the spans issue
+      // above, and is the most common reason Excel reports "unreadable
+      // content" even when the underlying cell data is otherwise correct.
+      if (maxInjectedRow > 0) {
+        const dimM = sheetXml.match(
+          /<dimension ref="([A-Z]+)(\d+):([A-Z]+)(\d+)"/,
+        );
+        if (dimM) {
+          const [, startCol, startRow, endCol, endRow] = dimM;
+          const newStartColNum = Math.min(
+            colLetterToNum(startCol),
+            pixelColNum,
+          );
+          const newEndColNum = Math.max(colLetterToNum(endCol), pixelColNum);
+          const newEndRow = Math.max(parseInt(endRow, 10), maxInjectedRow);
+          sheetXml = sheetXml.replace(
+            /<dimension ref="[^"]*"/,
+            `<dimension ref="${colNumToLetter(newStartColNum)}${startRow}:${colNumToLetter(newEndColNum)}${newEndRow}"`,
+          );
+        }
+      }
       fileMap[sheetPath] = new TextEncoder().encode(sheetXml);
-
-      // ── Rebuild ZIP ──────────────────────────────────────────────────────
       const locals = [],
         cds = [];
       let offset = 0;
@@ -2703,22 +3032,18 @@ function TagCleanerTab() {
         0x00,
       ]);
       const newZip = cat([...locals, cdData, eocd]);
-
       const blob = new Blob([newZip.buffer], {
         type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
       });
-
-      // ── Download ─────────────────────────────────────────────────────────
       const a = document.createElement("a");
       a.href = URL.createObjectURL(blob);
       a.download =
         file.name.replace(/\.(xlsx?|xlsm)$/i, "") + "_live_trackers.xlsx";
       a.click();
       URL.revokeObjectURL(a.href);
-
       setStatus({
         type: "success",
-        msg: `Done — ${trackerCount} live tracker URL${trackerCount !== 1 ? "s" : ""} written. Advertiser ID: ${advertiserID}, Campaign ID: ${campaignID}.`,
+        msg: `Done - ${trackerCount} live tracker URL${trackerCount !== 1 ? "s" : ""} written. Advertiser ID: ${advertiserID}, Campaign ID: ${campaignID}.`,
       });
     } catch (err) {
       setStatus({ type: "error", msg: "Live tracker failed: " + err.message });
@@ -2759,7 +3084,6 @@ function TagCleanerTab() {
         </code>{" "}
         column. Formatting, styles and column widths are preserved.
       </p>
-
       <DropZone
         step="1"
         label="FT tags file (.xlsx)"
@@ -2772,9 +3096,7 @@ function TagCleanerTab() {
         }}
         accept=".xlsx,.xls,.xlsm"
       />
-
       <StatusBar status={status} />
-
       <div
         style={{
           display: "flex",
@@ -2794,9 +3116,8 @@ function TagCleanerTab() {
           }}
         >
           <i className="ti ti-eye" style={{ fontSize: 14 }} />
-          {processing ? "Processing…" : "Preview & Clean"}
+          {processing ? "Processing..." : "Preview & Clean"}
         </button>
-
         {preview && (
           <button
             onClick={handleDownload}
@@ -2811,7 +3132,6 @@ function TagCleanerTab() {
             cleaned file
           </button>
         )}
-
         {preview && (
           <button
             onClick={handleLiveTracker}
@@ -2827,10 +3147,9 @@ function TagCleanerTab() {
             }}
           >
             <i className="ti ti-broadcast" style={{ fontSize: 14 }} />
-            {processing ? "Building…" : "Create Live Trackers"}
+            {processing ? "Building..." : "Create Live Trackers"}
           </button>
         )}
-
         {(file || preview) && (
           <button
             onClick={reset}
@@ -2846,7 +3165,6 @@ function TagCleanerTab() {
           </button>
         )}
       </div>
-
       {preview && (
         <div>
           <div
@@ -2884,8 +3202,6 @@ function TagCleanerTab() {
               </div>
             ))}
           </div>
-
-          {/* Live tracker info banner */}
           <div
             style={{
               padding: "8px 12px",
@@ -2902,7 +3218,6 @@ function TagCleanerTab() {
             <strong>Create Live Trackers</strong> to generate a new file with
             live tracker URLs in the pixel column.
           </div>
-
           <div
             style={{
               fontSize: 12,
@@ -2960,6 +3275,7 @@ function TagCleanerTab() {
     </div>
   );
 }
+
 export default function FTAutoFiller() {
   const [tab, setTab] = useState("trackers");
   const TABS = [
@@ -2969,7 +3285,7 @@ export default function FTAutoFiller() {
     { id: "cleaner", label: "Tag Cleaner", icon: "ti-sparkles" },
   ];
   return (
-    <div style={{ padding: "1.5rem 0", maxWidth: 820 }}>
+    <div style={{ padding: "1.5rem 0", width: "100%" }}>
       <div style={{ marginBottom: "1.25rem" }}>
         <h2 style={{ margin: "0 0 4px", fontSize: 18, fontWeight: 600 }}>
           FLASHTALKING IN.
